@@ -1,0 +1,23 @@
+const express = require('express');
+const router = express.Router();
+const {
+  createOrganization,
+  listOrganizations,
+  getOrganization,
+} = require('../controllers/organizationsController');
+const { authMiddleware } = require('../middleware/auth');
+const { organizationAccess } = require('../middleware/organization');
+
+// Semua endpoint organisasi wajib login.
+router.use(authMiddleware);
+
+router.post('/', createOrganization);
+router.get('/', listOrganizations);
+router.get('/:organizationId', organizationAccess, getOrganization);
+
+// Fase 2 — sub-resource organization-scoped (CRM + Catalog).
+router.use('/:organizationId', require('./orgCrm'));
+router.use('/:organizationId', require('./orgCatalog'));
+router.use('/:organizationId', require('./orgDepartures'));
+
+module.exports = router;

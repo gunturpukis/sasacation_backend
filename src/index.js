@@ -238,6 +238,7 @@ const groupsRoutes    = require('./routes/groups');
 const loyaltyRoutes   = require('./routes/loyalty');
 const tasksRoutes     = require('./routes/tasks');
 const weatherRoutes   = require('./routes/weather');
+const organizationsRoutes = require('./routes/organizations');
 const { loginLimiter, aiLimiter, generalLimiter } = require('./middleware/rateLimiter');
  
 const app = express();
@@ -306,6 +307,7 @@ app.use('/api/groups', groupsRoutes);
 app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/tasks', tasksRoutes);
 app.use('/api/weather', weatherRoutes);
+app.use('/api/organizations', organizationsRoutes);
  
 app.get('/health', async (_req, res) => {
   const { rows } = await pool.query('SELECT COUNT(*) FROM document_embeddings').catch(() => ({ rows: [{ count: 0 }] }));
@@ -345,6 +347,10 @@ app.get('/', (_req, res) => {
       loyalty:        'GET /api/loyalty (tier + travel pass) | GET /api/loyalty/ledger | POST /api/loyalty/transfer',
       tasks:          'POST /api/tasks | GET /api/tasks/my | PUT /api/tasks/:id | PATCH /api/tasks/:id/done | DELETE /api/tasks/:id',
       weather:        'GET /api/weather?lat=&lng= (publik)',
+      organizations:  'POST /api/organizations | GET /api/organizations | GET /api/organizations/:organizationId',
+      orgCrm:         'GET/POST /api/organizations/:id/customers | GET/PATCH /customers/:customerId | GET/POST /customers/:customerId/notes | GET/POST /leads | GET/PATCH /leads/:leadId',
+      orgCatalog:     'GET/POST /api/organizations/:id/packages | GET/PATCH /packages/:packageId | POST /publish|/archive | media/inclusions/exclusions/itinerary',
+      orgDepartures:  'GET/POST /api/organizations/:id/departures | GET/PATCH /departures/:departureId | GET /availability | POST /departures/:departureId/bookings | GET /bookings | POST /bookings/:bookingId/confirm|cancel',
     },
   });
 });
