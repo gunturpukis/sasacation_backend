@@ -1,0 +1,376 @@
+// tests/org-payments.test.js
+// Integration test Fase 3B — Payment Package Booking via Midtrans (mock).
+// Jalankan: node --test tests/org-payments.test.js
+//
+// Offline: server dijalankan dengan MIDTRANS_MOCK=true + server key dummy,
+// sehingga pembuatan Snap dan verifikasi signature tidak memanggil jaringan.
+// Membutuhkan PostgreSQL dev (DATABASE_URL) + port TEST_PORT_ORG_PAY bebas.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+require('dotenv').config();
+const { Pool } = require('pg');
+
+const PORT = Number(process.env.TEST_PORT_ORG_PAY || 5130);
+const BASE = `http://localhost:${PORT}`;
+const SERVER_KEY = 'test_server_key';
+const EMAIL_A = 'test_pay_a@example.com';
+const EMAIL_B = 'test_pay_b@example.com';
+const EMAIL_C = 'test_pay_c@example.com';
+const EMAILS = [EMAIL_A, EMAIL_B, EMAIL_C];
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+let server = null;
+let tokenA, tokenB, tokenC;
+let orgA;
+let packageId;
+let departureId;
+
+async function api(method, path, tok, body) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* non-JSON */ }
+  return { status: res.status, json };
+}
+
+async function waitHealthy() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(`${BASE}/health`);
+      if (r.ok) return;
+    } catch { /* belum nyala */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error('server tidak nyala');
+}
+
+async function cleanup() {
+  const ids = (await pool.query(`SELECT id FROM users WHERE email = ANY($1)`, [EMAILS])).rows.map((r) => r.id);
+  if (ids.length) {
+    const orgIds = (await pool.query(`SELECT id FROM organizations WHERE created_by = ANY($1)`, [ids])).rows.map((r) => r.id);
+    if (orgIds.length) {
+      await pool.query(`DELETE FROM package_payment_events WHERE organization_id = ANY($1)`, [orgIds]);
+      await pool.query(`DELETE FROM package_payment_attempts WHERE organization_id = ANY($1)`, [orgIds]);
+      await pool.query(`DELETE FROM package_bookings WHERE organization_id = ANY($1)`, [orgIds]);
+      await pool.query(`DELETE FROM organizations WHERE id = ANY($1)`, [orgIds]);
+    }
+  }
+  await pool.query(`DELETE FROM users WHERE email = ANY($1)`, [EMAILS]);
+}
+
+const P1 = [{ full_name: 'Peserta Satu' }, { full_name: 'Peserta Dua' }];
+
+async function makeDeparture(overrides = {}) {
+  const r = await api('POST', `/api/organizations/${orgA}/departures`, tokenA, {
+    package_id: packageId,
+    departure_at: '2030-08-01T08:00:00.000Z',
+    return_at: '2030-08-03T18:00:00.000Z',
+    capacity: 20,
+    status: 'open',
+    ...overrides,
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  return r.json.data.id;
+}
+
+async function makeBooking(depId = departureId, overrides = {}) {
+  const r = await api('POST', `/api/organizations/${orgA}/departures/${depId}/bookings`, tokenA, {
+    participants: P1,
+    ...overrides,
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  return r.json.data.booking;
+}
+
+async function makeIntent(bookingId, tok = tokenA) {
+  return api('POST', `/api/organizations/${orgA}/bookings/${bookingId}/payment-intents`, tok);
+}
+
+function sign(orderId, statusCode, grossAmount) {
+  return crypto.createHash('sha512').update(`${orderId}${statusCode}${grossAmount}${SERVER_KEY}`).digest('hex');
+}
+
+async function sendWebhook({ orderId, statusCode = '200', grossAmount, transactionStatus, fraudStatus = 'accept' }) {
+  const payload = {
+    order_id: orderId,
+    status_code: statusCode,
+    gross_amount: grossAmount,
+    transaction_status: transactionStatus,
+    fraud_status: fraudStatus,
+    signature_key: sign(orderId, statusCode, grossAmount),
+  };
+  return api('POST', '/api/package-payments/webhook/midtrans', null, payload);
+}
+
+async function getBooking(bookingId) {
+  const r = await api('GET', `/api/organizations/${orgA}/bookings/${bookingId}`, tokenA);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  return r.json.data;
+}
+
+async function availability(depId = departureId) {
+  const r = await api('GET', `/api/organizations/${orgA}/departures/${depId}/availability`, tokenA);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  return r.json.data;
+}
+
+async function setupIntent() {
+  const depId = await makeDeparture();
+  const booking = await makeBooking(depId);
+  const intent = await makeIntent(booking.id);
+  assert.equal(intent.status, 201, JSON.stringify(intent.json));
+  return { booking, attempt: intent.json.data, departureId: depId };
+}
+
+before(async () => {
+  server = spawn('node', ['src/index.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      MIDTRANS_MOCK: 'true',
+      MIDTRANS_SERVER_KEY: SERVER_KEY,
+      MIDTRANS_CLIENT_KEY: 'test_client_key',
+    },
+    stdio: 'ignore',
+  });
+  await waitHealthy();
+  await cleanup();
+
+  const reg = async (name, email) => {
+    const r = await api('POST', '/api/auth/register', null, { name, email, password: 'secret123' });
+    assert.equal(r.status, 201, JSON.stringify(r.json));
+    return r.json.data;
+  };
+  const a = await reg('Pay A', EMAIL_A);
+  const b = await reg('Pay B', EMAIL_B);
+  const c = await reg('Pay C', EMAIL_C);
+  tokenA = a.token; tokenB = b.token; tokenC = c.token;
+
+  const org = await api('POST', '/api/organizations', tokenA, { name: 'Pay Org A', slug: 'pay-org-a' });
+  assert.equal(org.status, 201, JSON.stringify(org.json));
+  orgA = org.json.data.organization.id;
+
+  await pool.query(
+    `INSERT INTO organization_memberships (organization_id, user_id, role, status)
+     VALUES ($1,$2,'staff','active')`,
+    [orgA, b.user.id]
+  );
+
+  const pkg = await api('POST', `/api/organizations/${orgA}/packages`, tokenA, {
+    title: 'Paket Bayar 3H2M', destination: 'Bali', duration_days: 3, base_price: 3000000,
+  });
+  assert.equal(pkg.status, 201, JSON.stringify(pkg.json));
+  packageId = pkg.json.data.id;
+  await api('POST', `/api/organizations/${orgA}/packages/${packageId}/publish`, tokenA);
+
+  const dep = await api('POST', `/api/organizations/${orgA}/departures`, tokenA, {
+    package_id: packageId,
+    departure_at: '2030-08-01T08:00:00.000Z',
+    return_at: '2030-08-03T18:00:00.000Z',
+    capacity: 20,
+    status: 'open',
+  });
+  assert.equal(dep.status, 201, JSON.stringify(dep.json));
+  departureId = dep.json.data.id;
+});
+
+after(async () => {
+  await cleanup();
+  await pool.end();
+  server.kill();
+});
+
+test('auth & scope: intent butuh login dan member organisasi', async () => {
+  const booking = await makeBooking();
+  assert.equal((await makeIntent(booking.id, null)).status, 401);
+  assert.equal((await makeIntent(booking.id, tokenC)).status, 404);
+  assert.equal((await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, null)).status, 401);
+  assert.equal((await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenC)).status, 404);
+});
+
+test('create intent: mock Snap, IDR, staff boleh, klik ganda reuse intent', async () => {
+  const booking = await makeBooking();
+  const first = await makeIntent(booking.id, tokenB);
+  assert.equal(first.status, 201, JSON.stringify(first.json));
+  const a = first.json.data;
+  assert.equal(a.status, 'pending');
+  assert.equal(a.currency, 'IDR');
+  assert.equal(Number(a.amount), 6000000);
+  assert.ok(a.provider_order_id.startsWith('PKGPAY-'));
+  assert.ok(a.snap_token.startsWith('mock-'));
+  assert.ok(a.redirect_url.includes(encodeURIComponent(a.provider_order_id)));
+  assert.ok(a.expires_at);
+
+  const again = await makeIntent(booking.id, tokenA);
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.equal(again.json.data.provider_order_id, a.provider_order_id);
+  assert.equal(again.json.data.snap_token, a.snap_token);
+});
+
+test('webhook: signature salah & amount mismatch tidak mengubah state', async () => {
+  const { booking, attempt } = await setupIntent();
+  const gross = String(attempt.amount);
+
+  const badSig = await api('POST', '/api/package-payments/webhook/midtrans', null, {
+    order_id: attempt.provider_order_id,
+    status_code: '200',
+    gross_amount: gross,
+    transaction_status: 'settlement',
+    signature_key: 'deadbeef',
+  });
+  assert.equal(badSig.status, 200);
+  assert.equal(badSig.json.success, false);
+
+  const mismatch = await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: '1.00',
+    transactionStatus: 'settlement',
+  });
+  assert.equal(mismatch.status, 200);
+  assert.equal(mismatch.json.success, false);
+
+  const detail = await getBooking(booking.id);
+  assert.equal(detail.booking.status, 'pending');
+  const pay = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(pay.json.data.attempts[0].status, 'pending');
+});
+
+test('settlement: booking confirmed, kursi tetap, idempoten, history sekali', async () => {
+  const { booking, attempt, departureId: depId } = await setupIntent();
+  const payload = {
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'settlement',
+  };
+
+  const ok = await sendWebhook(payload);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.data.booking_status, 'confirmed');
+
+  const dup = await sendWebhook(payload);
+  assert.equal(dup.status, 200);
+  assert.equal(dup.json.duplicate, true);
+
+  const detail = await getBooking(booking.id);
+  assert.equal(detail.booking.status, 'confirmed');
+  assert.equal(detail.history.filter((h) => h.to_status === 'confirmed').length, 1);
+
+  const avail = await availability(depId);
+  assert.equal(avail.seats_taken, 2);
+
+  const pay = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(pay.json.data.attempts[0].status, 'settlement');
+  assert.ok(pay.json.data.attempts[0].paid_at);
+});
+
+test('expire: booking expired, kursi dilepas sekali, event duplikat tidak dobel', async () => {
+  const { booking, attempt, departureId: depId } = await setupIntent();
+  assert.equal((await availability(depId)).seats_taken, 2);
+  const payload = {
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'expire',
+  };
+
+  const ok = await sendWebhook(payload);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.data.booking_status, 'expired');
+  assert.equal((await availability(depId)).seats_taken, 0);
+
+  const dup = await sendWebhook(payload);
+  assert.equal(dup.json.duplicate, true);
+  assert.equal((await availability(depId)).seats_taken, 0);
+
+  const detail = await getBooking(booking.id);
+  assert.equal(detail.booking.status, 'expired');
+  assert.equal(detail.history.filter((h) => h.to_status === 'expired').length, 1);
+});
+
+test('cancel/deny: booking cancelled & kursi dilepas', async () => {
+  const { booking, attempt, departureId: depId } = await setupIntent();
+  const ok = await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'deny',
+    fraudStatus: 'deny',
+  });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.data.booking_status, 'cancelled');
+  assert.equal((await availability(depId)).seats_taken, 0);
+  assert.equal((await getBooking(booking.id)).booking.status, 'cancelled');
+});
+
+test('late expire setelah settlement tidak meregresi booking/attempt', async () => {
+  const { booking, attempt, departureId: depId } = await setupIntent();
+  const gross = String(attempt.amount);
+  await sendWebhook({ orderId: attempt.provider_order_id, grossAmount: gross, transactionStatus: 'settlement' });
+  const late = await sendWebhook({ orderId: attempt.provider_order_id, grossAmount: gross, transactionStatus: 'expire' });
+  assert.equal(late.status, 200);
+
+  const detail = await getBooking(booking.id);
+  assert.equal(detail.booking.status, 'confirmed');
+  assert.equal((await availability(depId)).seats_taken, 2);
+
+  const pay = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(pay.json.data.attempts[0].status, 'settlement');
+});
+
+test('unknown order: signature valid tapi order tidak dikenal diabaikan', async () => {
+  const r = await sendWebhook({
+    orderId: 'PKGPAY-TIDAK-ADA-0000',
+    grossAmount: '100.00',
+    transactionStatus: 'settlement',
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.success, false);
+});
+
+test('booking confirmed tidak bisa membuat intent baru', async () => {
+  const { booking, attempt } = await setupIntent();
+  await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'settlement',
+  });
+  const again = await makeIntent(booking.id);
+  assert.equal(again.status, 409);
+});
+
+test('booking non-IDR ditolak untuk pembayaran', async () => {
+  const dep = await api('POST', `/api/organizations/${orgA}/departures`, tokenA, {
+    package_id: packageId,
+    departure_at: '2030-09-01T08:00:00.000Z',
+    capacity: 5,
+    status: 'open',
+    currency: 'USD',
+  });
+  assert.equal(dep.status, 201, JSON.stringify(dep.json));
+  const created = await api('POST', `/api/organizations/${orgA}/departures/${dep.json.data.id}/bookings`, tokenA, {
+    participants: P1,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(created.json.data.booking.currency, 'USD');
+
+  const r = await makeIntent(created.json.data.booking.id);
+  assert.equal(r.status, 400);
+});
+
+test('list payments mengembalikan attempt & event', async () => {
+  const { booking, attempt } = await setupIntent();
+  await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'pending',
+  });
+  const r = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.data.attempts.length, 1);
+  assert.ok(r.json.data.events.some((e) => e.transaction_status === 'pending'));
+});

@@ -189,13 +189,16 @@ test('multi-org: satu user boleh punya lebih dari satu organisasi', async () => 
 });
 
 test('duplicate slug: 409 dan tidak menyisakan organisasi baru (atomic)', async () => {
-  const before = await pool.query(`SELECT COUNT(*)::int AS n FROM organizations`);
+  // Scope hitungan ke slug/name yang diuji agar tidak bentrok dengan test file
+  // lain yang berjalan paralel dan membuat/menghapus organisasi lain.
+  const scope = `WHERE slug = 'test-org-a' OR name = 'Test Org Dup'`;
+  const before = await pool.query(`SELECT COUNT(*)::int AS n FROM organizations ${scope}`);
   const dup = await api('POST', '/api/organizations', tokenA, {
     name: 'Test Org Dup', slug: 'test-org-a',
   });
   assert.equal(dup.status, 409);
 
-  const after = await pool.query(`SELECT COUNT(*)::int AS n FROM organizations`);
+  const after = await pool.query(`SELECT COUNT(*)::int AS n FROM organizations ${scope}`);
   assert.equal(after.rows[0].n, before.rows[0].n);
   const leftover = await pool.query(`SELECT COUNT(*)::int AS n FROM organizations WHERE name = $1`, ['Test Org Dup']);
   assert.equal(leftover.rows[0].n, 0);

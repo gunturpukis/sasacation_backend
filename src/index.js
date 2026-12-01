@@ -239,6 +239,8 @@ const loyaltyRoutes   = require('./routes/loyalty');
 const tasksRoutes     = require('./routes/tasks');
 const weatherRoutes   = require('./routes/weather');
 const organizationsRoutes = require('./routes/organizations');
+const packagePaymentsRoutes = require('./routes/packagePayments');
+const { startAiWorker } = require('./workers/aiWorker');
 const { loginLimiter, aiLimiter, generalLimiter } = require('./middleware/rateLimiter');
  
 const app = express();
@@ -308,6 +310,7 @@ app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/tasks', tasksRoutes);
 app.use('/api/weather', weatherRoutes);
 app.use('/api/organizations', organizationsRoutes);
+app.use('/api/package-payments', packagePaymentsRoutes);
  
 app.get('/health', async (_req, res) => {
   const { rows } = await pool.query('SELECT COUNT(*) FROM document_embeddings').catch(() => ({ rows: [{ count: 0 }] }));
@@ -351,6 +354,9 @@ app.get('/', (_req, res) => {
       orgCrm:         'GET/POST /api/organizations/:id/customers | GET/PATCH /customers/:customerId | GET/POST /customers/:customerId/notes | GET/POST /leads | GET/PATCH /leads/:leadId',
       orgCatalog:     'GET/POST /api/organizations/:id/packages | GET/PATCH /packages/:packageId | POST /publish|/archive | media/inclusions/exclusions/itinerary',
       orgDepartures:  'GET/POST /api/organizations/:id/departures | GET/PATCH /departures/:departureId | GET /availability | POST /departures/:departureId/bookings | GET /bookings | POST /bookings/:bookingId/confirm|cancel',
+      orgPayments:    'POST /api/organizations/:id/bookings/:bookingId/payment-intents | GET /bookings/:bookingId/payments | POST /api/package-payments/webhook/midtrans (internal, dipanggil Midtrans)',
+      orgOperations:  'GET/POST /api/organizations/:id/trips | GET/PATCH /trips/:tripId | GET /manifest | GET/POST/DELETE /assignments | GET/POST/PATCH /tasks | GET /operations/summary',
+      orgAi:          'POST/GET /api/organizations/:id/ai/jobs | GET /ai/jobs/:jobId | POST /cancel|/apply | GET/POST/PATCH/DELETE /ai/knowledge | POST /ai/knowledge/search | GET /ai/usage',
     },
   });
 });
@@ -378,5 +384,7 @@ app.listen(PORT, async () => {
   console.log(`  User  → budi@example.com / admin123\n`);
 });
  
+startAiWorker();
+
 module.exports = app;
  

@@ -19,5 +19,8 @@ router.get('/:organizationId', organizationAccess, getOrganization);
 router.use('/:organizationId', require('./orgCrm'));
 router.use('/:organizationId', require('./orgCatalog'));
 router.use('/:organizationId', require('./orgDepartures'));
+router.use('/:organizationId', require('./orgPayments'));
+router.use('/:organizationId', require('./orgOperations'));
+router.use('/:organizationId', require('./orgAi'));
 
 module.exports = router;
