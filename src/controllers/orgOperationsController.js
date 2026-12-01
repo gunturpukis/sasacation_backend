@@ -10,6 +10,7 @@
 //   - assignee non-manage            : hanya boleh mengubah status task miliknya.
 
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 
 const TRIP_STATUSES = ['planning', 'ready', 'in_progress', 'completed', 'cancelled'];
@@ -202,6 +203,15 @@ const createTrip = async (req, res) => {
       [trip.id, req.user.id]
     );
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'operations.trip.created',
+      resourceType: 'trip',
+      resourceId: trip.id,
+      metadata: { departure_id: trip.departure_id, status: trip.status },
+      req,
+    });
     return res.status(201).json({ success: true, data: trip });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -378,6 +388,17 @@ const updateTrip = async (req, res) => {
     }
 
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: history ? 'operations.trip.status_changed' : 'operations.trip.updated',
+      resourceType: 'trip',
+      resourceId: upd.rows[0].id,
+      metadata: history
+        ? { from: history.from, to: history.to, reason: history.reason }
+        : { fields: Object.keys(req.body || {}) },
+      req,
+    });
     return res.json({ success: true, data: upd.rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -533,6 +554,15 @@ const createAssignment = async (req, res) => {
        RETURNING *`,
       [access.trip.id, member.id, assignmentType, req.user.id]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'operations.assignment.created',
+      resourceType: 'assignment',
+      resourceId: rows[0].id,
+      metadata: { trip_id: access.trip.id, membership_id: rows[0].membership_id, type: rows[0].assignment_type },
+      req,
+    });
     return res.status(201).json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23505') {
@@ -556,6 +586,15 @@ const deleteAssignment = async (req, res) => {
       [req.params.assignmentId, req.params.tripId, req.organization.id]
     );
     if (!rowCount) return res.status(404).json({ success: false, message: 'Assignment tidak ditemukan' });
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'operations.assignment.deleted',
+      resourceType: 'assignment',
+      resourceId: req.params.assignmentId,
+      metadata: { trip_id: req.params.tripId },
+      req,
+    });
     return res.json({ success: true, message: 'Assignment dihapus' });
   } catch (e) {
     console.error('[deleteAssignment] gagal:', e.message);
@@ -668,6 +707,15 @@ const createTask = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'operations.task.created',
+      resourceType: 'task',
+      resourceId: rows[0].id,
+      metadata: { trip_id: access.trip.id, status: rows[0].status, priority: rows[0].priority },
+      req,
+    });
     return res.status(201).json({ success: true, data: rows[0] });
   } catch (e) {
     console.error('[createTask] gagal:', e.message);
@@ -766,6 +814,15 @@ const updateTask = async (req, res) => {
       `UPDATE operational_tasks SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`,
       vals
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'operations.task.updated',
+      resourceType: 'task',
+      resourceId: rows[0].id,
+      metadata: { trip_id: req.params.tripId, fields: Object.keys(req.body || {}) },
+      req,
+    });
     return res.json({ success: true, data: rows[0] });
   } catch (e) {
     console.error('[updateTask] gagal:', e.message);

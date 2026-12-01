@@ -22,5 +22,6 @@ router.use('/:organizationId', require('./orgDepartures'));
 router.use('/:organizationId', require('./orgPayments'));
 router.use('/:organizationId', require('./orgOperations'));
 router.use('/:organizationId', require('./orgAi'));
+router.use('/:organizationId', require('./orgAudit'));
 
 module.exports = router;

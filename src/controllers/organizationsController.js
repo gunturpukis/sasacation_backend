@@ -5,6 +5,7 @@
 // properties/hotels/bookings/payments maupun global role user.
 
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 
 const MAX_NAME = 120;
 const MAX_SLUG = 80;
@@ -89,6 +90,16 @@ const createOrganization = async (req, res) => {
     );
 
     await client.query('COMMIT');
+
+    await recordAudit({
+      organizationId: organization.id,
+      actorUserId: req.user.id,
+      action: 'organization.created',
+      resourceType: 'organization',
+      resourceId: organization.id,
+      metadata: { name: organization.name, slug: organization.slug },
+      req,
+    });
 
     return res.status(201).json({
       success: true,

@@ -12,6 +12,7 @@
 
 const crypto = require('crypto');
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 const { expireOverdueBookings } = require('./orgDeparturesController');
 const packagePaymentService = require('../services/packagePaymentService');
@@ -198,6 +199,20 @@ const createPaymentIntent = async (req, res) => {
     );
 
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId,
+      actorUserId: req.user.id,
+      action: 'payments.intent.created',
+      resourceType: 'payment_attempt',
+      resourceId: ins.rows[0].id,
+      metadata: {
+        booking_id: booking.id,
+        provider_order_id: ins.rows[0].provider_order_id,
+        amount: ins.rows[0].amount,
+        status: ins.rows[0].status,
+      },
+      req,
+    });
     return res.status(201).json({ success: true, data: attemptView(ins.rows[0]) });
   } catch (e) {
     await client.query('ROLLBACK');

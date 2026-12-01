@@ -9,6 +9,7 @@ const pool = require('../config/db');
 const { UUID_RE } = require('../middleware/organization');
 const aiCopilot = require('../services/aiCopilotService');
 const aiWorker = require('../workers/aiWorker');
+const { recordAudit } = require('../services/auditLogService');
 
 const JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
 const SOURCE_TYPES = ['policy', 'faq', 'package', 'note'];
@@ -389,6 +390,15 @@ const applyJob = async (req, res) => {
       }
 
       await client.query('COMMIT');
+      await recordAudit({
+        organizationId: req.organization.id,
+        actorUserId: req.user.id,
+        action: 'ai.job.applied',
+        resourceType: 'package',
+        resourceId: pkg.id,
+        metadata: { job_id: job.id, job_type: job.job_type, itinerary_days: itinerary.length, replace },
+        req,
+      });
       return res.status(201).json({
         success: true,
         message: 'Itinerary diterapkan ke draft paket. Review & publish lewat endpoint katalog.',
@@ -451,6 +461,15 @@ const applyJob = async (req, res) => {
     }
 
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'ai.job.applied',
+      resourceType: 'package',
+      resourceId: pkg.id,
+      metadata: { job_id: job.id, job_type: job.job_type },
+      req,
+    });
     return res.status(201).json({
       success: true,
       message: `Draft paket dibuat (${capitalize(pkg.status)}). Review & publish lewat endpoint katalog.`,
@@ -545,6 +564,15 @@ const createKnowledge = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'ai.knowledge.created',
+      resourceType: 'ai_knowledge',
+      resourceId: rows[0].id,
+      metadata: { title: rows[0].title, source_type: rows[0].source_type },
+      req,
+    });
     return res.status(201).json({ success: true, data: knowledgeView(rows[0], { withContent: false }) });
   } catch (e) {
     console.error('[createKnowledge] gagal:', e.message);
@@ -603,6 +631,15 @@ const updateKnowledge = async (req, res) => {
       `UPDATE ai_knowledge_sources SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`,
       vals
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'ai.knowledge.updated',
+      resourceType: 'ai_knowledge',
+      resourceId: rows[0].id,
+      metadata: { fields: Object.keys(body) },
+      req,
+    });
     return res.json({ success: true, data: knowledgeView(rows[0], { withContent: false }) });
   } catch (e) {
     console.error('[updateKnowledge] gagal:', e.message);
@@ -620,6 +657,15 @@ const deleteKnowledge = async (req, res) => {
       [req.params.knowledgeId, req.organization.id]
     );
     if (!rowCount) return res.status(404).json({ success: false, message: 'Knowledge tidak ditemukan' });
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'ai.knowledge.deleted',
+      resourceType: 'ai_knowledge',
+      resourceId: req.params.knowledgeId,
+      metadata: {},
+      req,
+    });
     return res.json({ success: true, message: 'Knowledge dihapus' });
   } catch (e) {
     console.error('[deleteKnowledge] gagal:', e.message);

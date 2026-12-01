@@ -9,6 +9,7 @@
 
 const crypto = require('crypto');
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 
 const MAX_NAME = 200;
@@ -276,6 +277,15 @@ const createDeparture = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'departures.departure.created',
+      resourceType: 'departure',
+      resourceId: rows[0].id,
+      metadata: { package_id: rows[0].package_id, departure_at: rows[0].departure_at, capacity: rows[0].capacity },
+      req,
+    });
     return res.status(201).json({
       success: true,
       data: { ...rows[0], unit_price: rows[0].price_override, seats_available: rows[0].capacity },
@@ -420,6 +430,15 @@ const updateDeparture = async (req, res) => {
       vals
     );
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'departures.departure.updated',
+      resourceType: 'departure',
+      resourceId: rows[0].id,
+      metadata: { fields: Object.keys(req.body || {}) },
+      req,
+    });
     return res.json({ success: true, data: rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -628,6 +647,19 @@ const createBooking = async (req, res) => {
     );
 
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'departures.booking.created',
+      resourceType: 'booking',
+      resourceId: booking.id,
+      metadata: {
+        departure_id: booking.departure_id,
+        participant_count: booking.participant_count,
+        total: booking.total,
+      },
+      req,
+    });
     return res.status(201).json({ success: true, data: { booking, participants } });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -757,6 +789,15 @@ const confirmBooking = async (req, res) => {
       [booking.id, req.user.id]
     );
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'departures.booking.confirmed',
+      resourceType: 'booking',
+      resourceId: rows[0].id,
+      metadata: { status: rows[0].status },
+      req,
+    });
     return res.json({ success: true, message: 'Booking dikonfirmasi', data: rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -814,6 +855,15 @@ const cancelBooking = async (req, res) => {
     );
 
     await client.query('COMMIT');
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'departures.booking.cancelled',
+      resourceType: 'booking',
+      resourceId: rows[0].id,
+      metadata: { status: rows[0].status, reason: req.body?.reason || null },
+      req,
+    });
     return res.json({ success: true, message: 'Booking dibatalkan', data: rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');

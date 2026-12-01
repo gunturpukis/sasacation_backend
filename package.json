@@ -38,6 +38,7 @@
     "db:migrate:org-operations": "node src/config/migrateOrgOperations.js",
     "db:migrate:org-ai": "node src/config/migrateOrgAi.js",
     "ai:smoke": "node scripts/ai-smoke.js",
+    "db:migrate:org-audit": "node src/config/migrateOrgAudit.js",
     "db:migrate:invoice-snapshot": "node src/config/migrateInvoiceSnapshot.js",
     "db:migrate:legacy": "node src/config/migrateLegacy.js",
     "db:migrate:loyalty-ledger": "node src/config/migrateLoyaltyLedger.js",

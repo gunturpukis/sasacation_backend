@@ -6,6 +6,7 @@
 // dimiliki organization, sehingga tidak ada akses lintas-tenant via ID anak.
 
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 
 const MAX_TITLE = 200;
@@ -198,6 +199,15 @@ const createPackage = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'catalog.package.created',
+      resourceType: 'package',
+      resourceId: rows[0].id,
+      metadata: { title: rows[0].title, status: rows[0].status, base_price: rows[0].base_price },
+      req,
+    });
     return res.status(201).json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23505') {
@@ -342,6 +352,15 @@ const updatePackage = async (req, res) => {
        RETURNING *`,
       vals
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'catalog.package.updated',
+      resourceType: 'package',
+      resourceId: rows[0].id,
+      metadata: { fields: Object.keys(body) },
+      req,
+    });
     return res.json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23505') {
@@ -363,6 +382,15 @@ const publishPackage = async (req, res) => {
        RETURNING *`,
       [pkg.id, req.organization.id]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'catalog.package.published',
+      resourceType: 'package',
+      resourceId: rows[0].id,
+      metadata: { status: rows[0].status },
+      req,
+    });
     return res.json({ success: true, message: 'Package dipublikasikan', data: rows[0] });
   } catch (e) {
     console.error('[publishPackage] gagal:', e.message);
@@ -379,6 +407,15 @@ const archivePackage = async (req, res) => {
        WHERE id = $1 AND organization_id = $2 RETURNING *`,
       [pkg.id, req.organization.id]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'catalog.package.archived',
+      resourceType: 'package',
+      resourceId: rows[0].id,
+      metadata: { status: rows[0].status },
+      req,
+    });
     return res.json({ success: true, message: 'Package diarsipkan', data: rows[0] });
   } catch (e) {
     console.error('[archivePackage] gagal:', e.message);

@@ -356,7 +356,8 @@ app.get('/', (_req, res) => {
       orgDepartures:  'GET/POST /api/organizations/:id/departures | GET/PATCH /departures/:departureId | GET /availability | POST /departures/:departureId/bookings | GET /bookings | POST /bookings/:bookingId/confirm|cancel',
       orgPayments:    'POST /api/organizations/:id/bookings/:bookingId/payment-intents | GET /bookings/:bookingId/payments | POST /api/package-payments/webhook/midtrans (internal, dipanggil Midtrans)',
       orgOperations:  'GET/POST /api/organizations/:id/trips | GET/PATCH /trips/:tripId | GET /manifest | GET/POST/DELETE /assignments | GET/POST/PATCH /tasks | GET /operations/summary',
-      orgAi:          'POST/GET /api/organizations/:id/ai/jobs | GET /ai/jobs/:jobId | POST /cancel|/apply | GET/POST/PATCH/DELETE /ai/knowledge | POST /ai/knowledge/search | GET /ai/usage',
+      orgAi:          'POST/GET /api/organizations/:id/ai/jobs | GET /ai/jobs/:jobId | POST /cancel|/apply | GET/POST/PATCH/DELETE /ai/knowledge | POST /ai/knowledge/search | GET /ai/usage | GET /ai/status',
+      orgAudit:       'GET /api/organizations/:id/audit-logs?action=&resource_type=&resource_id=&actor_user_id=&from=&to=&limit=&offset=',
     },
   });
 });

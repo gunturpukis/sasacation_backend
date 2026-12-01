@@ -6,6 +6,7 @@
 // memfilter organization_id sebagai pertahanan berlapis terhadap IDOR.
 
 const pool = require('../config/db');
+const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 
 const MAX_NAME = 200;
@@ -118,6 +119,15 @@ const createCustomer = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'crm.customer.created',
+      resourceType: 'customer',
+      resourceId: rows[0].id,
+      metadata: { name: rows[0].name, source: rows[0].source },
+      req,
+    });
     return res.status(201).json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23503') {
@@ -196,6 +206,15 @@ const updateCustomer = async (req, res) => {
        RETURNING *`,
       vals
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'crm.customer.updated',
+      resourceType: 'customer',
+      resourceId: rows[0].id,
+      metadata: { fields: Object.keys(body) },
+      req,
+    });
     return res.json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23503') {
@@ -344,6 +363,15 @@ const createLead = async (req, res) => {
         req.user.id,
       ]
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'crm.lead.created',
+      resourceType: 'lead',
+      resourceId: rows[0].id,
+      metadata: { status: rows[0].status, source: rows[0].source },
+      req,
+    });
     return res.status(201).json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23503') {
@@ -428,6 +456,15 @@ const updateLead = async (req, res) => {
        RETURNING *`,
       vals
     );
+    await recordAudit({
+      organizationId: req.organization.id,
+      actorUserId: req.user.id,
+      action: 'crm.lead.updated',
+      resourceType: 'lead',
+      resourceId: rows[0].id,
+      metadata: { fields: Object.keys(body) },
+      req,
+    });
     return res.json({ success: true, data: rows[0] });
   } catch (e) {
     if (e.code === '23503') {
