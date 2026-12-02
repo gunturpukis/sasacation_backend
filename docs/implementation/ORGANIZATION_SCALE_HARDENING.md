@@ -73,8 +73,8 @@ retry sesuai `AI_JOB_MAX_ATTEMPTS`, lalu `failed` + notifikasi.
 
 - `tests/org-ai.test.js` — **13 tests, all pass**; tambahan test queue cap
   (insert 100 job `running`, lalu create job → 429).
-- Combined organization suite: **84/84 pass**.
-- Full `npm test`: **129 pass / 11 fail**, all failures remain in
+- Combined organization suite: **87/87 pass**.
+- Full `npm test`: **132 pass / 11 fail**, all failures remain in
   `tests/money.test.js` due to missing Midtrans credentials (environmental).
 
 ## 6. Known limitations / next

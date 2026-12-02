@@ -116,8 +116,9 @@ Urutan: terbaru dulu (`created_at DESC, id DESC`).
   bekerja; pagination meta.
 - tenant isolation: log org lain tidak terlihat; akses langsung → 404.
 
-Combined organization suite (Fase 1–5 + audit + members): **84/84 pass**.
-Full `npm test`: **129 pass / 11 fail**, all failures remain in
+Combined organization suite (Fase 1–5 + audit + members + notifikasi):
+**87/87 pass**.
+Full `npm test`: **132 pass / 11 fail**, all failures remain in
 `tests/money.test.js` due to missing Midtrans credentials (environmental).
 
 ## 7. Known limitations / next

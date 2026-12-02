@@ -10,6 +10,7 @@ Scope implemented:
 - `package_bookings` + `booking_participants` + `booking_status_history`
 - atomic seat reservation (anti-oversell)
 - reservation expiry (lazy, exactly-once) + cancel/confirm
+- notifikasi traveler in-app + push (created/confirmed/cancelled/expired)
 - organization-scoped APIs + role guard + tests
 
 Out of scope: payment gateway/webhook/refund, trips/manifest (Fase 4),
@@ -128,14 +129,35 @@ Behaviour:
 - Errors: `400` validation, `403` role, `404` not found/tenant, `409` capacity
   or invalid status transition, `500` generic.
 
-## 5. Tests
+## 5. Notifikasi traveler
 
-- `tests/org-departures.test.js` — **13 tests**: auth 401, non-member 404,
+Service: `src/services/orgBookingNotificationService.js`.
+
+- Recipient: **hanya `package_bookings.traveler_user_id`**. Booking tanpa
+  traveler user (mis. customer CRM tanpa akun) tidak menghasilkan notifikasi.
+- In-app selalu disimpan ke `notifications`; push FCM hanya jika `fcm_token`
+  tersedia. Kegagalan push tidak menggagalkan booking/transaksi.
+- Dipanggil **setelah commit** (create/confirm/cancel/expiry) agar tidak pernah
+  menunjuk state yang rollback.
+- Payload `data`: `type`, `bookingId`, `bookingCode`, `bookingType='package'`,
+  `organizationId`, `status`, dan `action`
+  (`booking_detail`, params `{ bookingId }`).
+- Event Fase 3A: `booking_created`, `booking_confirmed`, `booking_cancelled`,
+  `booking_expired`. Event pembayaran didefinisikan di
+  `ORGANIZATION_PACKAGE_PAYMENT.md`.
+- `traveler_user_id` tidak dikenal sekarang ditolak `400` (bukan FK 500).
+
+Catatan: endpoint traveler-facing untuk membuka detail booking package belum
+ada; Flutter perlu resolver untuk `bookingType='package'`.
+
+## 6. Tests
+
+- `tests/org-departures.test.js` — **15 tests**: auth 401, non-member 404,
   departure validation/creation, staff role guard, booking creation + snapshot,
   snapshot immutability vs package edit, confirm idempotency, cancel releases
   seats once, capacity overflow 409, **concurrent last-seat (one 201/one 409)**,
   lazy expiry releases seats + status `expired`, cross-tenant isolation,
-  capacity cannot drop below `seats_taken`.
+  capacity cannot drop below `seats_taken`, notifikasi traveler
+  created/confirmed/cancelled/expired, invalid `traveler_user_id`.
 
-Result: **13/13 pass**. Combined org suite: **42/42 pass**
-(`organizations`, `org-crm`, `org-catalog`, `org-departures`).
+Result: **15/15 pass**. Combined organization suite: **87/87 pass**.

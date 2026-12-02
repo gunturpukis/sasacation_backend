@@ -20,6 +20,7 @@ const EMAILS = [EMAIL_A, EMAIL_B, EMAIL_C];
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 let server = null;
 let tokenA, tokenB, tokenC;
+let userB;
 let orgA;
 let packageId;
 
@@ -44,6 +45,21 @@ async function waitHealthy() {
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error('server tidak nyala');
+}
+
+async function waitNotification(bookingId, type, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query(
+      `SELECT id, user_id, title, body, type, data FROM notifications
+       WHERE data->>'bookingId' = $1 AND type = $2
+       ORDER BY created_at ASC`,
+      [bookingId, type]
+    );
+    if (rows.length) return rows;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`notifikasi ${type} untuk booking ${bookingId} tidak muncul`);
 }
 
 async function cleanup() {
@@ -93,6 +109,7 @@ before(async () => {
   const b = await reg('Dep B', EMAIL_B);
   const c = await reg('Dep C', EMAIL_C);
   tokenA = a.token; tokenB = b.token; tokenC = c.token;
+  userB = b.user;
 
   const org = await api('POST', '/api/organizations', tokenA, { name: 'Dep Org A', slug: 'dep-org-a' });
   assert.equal(org.status, 201);
@@ -276,6 +293,66 @@ test('cross-tenant: C tidak bisa lihat/book departure A', async () => {
   assert.equal((await api('GET', `/api/organizations/${orgA}/bookings/${bookingId}`, tokenC)).status, 404);
   assert.equal((await api('GET', `/api/organizations/${orgA}/departures/${dep.id}`, tokenC)).status, 404);
   assert.equal((await api('POST', `/api/organizations/${orgA}/departures/${dep.id}/bookings`, tokenC, { participants: P1 })).status, 404);
+});
+
+test('notifikasi traveler: created, confirmed, cancelled, expired', async () => {
+  const dep = await makeDeparture({ capacity: 10 });
+
+  const created = await api('POST', `/api/organizations/${orgA}/departures/${dep.id}/bookings`, tokenB, {
+    participants: P1,
+    traveler_user_id: userB.id,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const bookingId = created.json.data.booking.id;
+
+  let notif = await waitNotification(bookingId, 'booking_created');
+  assert.equal(notif.length, 1);
+  assert.equal(notif[0].user_id, userB.id);
+  assert.equal(notif[0].data.action.route, 'booking_detail');
+  assert.equal(notif[0].data.bookingType, 'package');
+  assert.equal(notif[0].data.bookingId, bookingId);
+
+  const inbox = await api('GET', '/api/notifications?limit=50', tokenB);
+  assert.equal(inbox.status, 200);
+  assert.ok(inbox.json.data.some(
+    (n) => n.type === 'booking_created' && n.data.bookingId === bookingId
+  ));
+
+  const confirmed = await api('POST', `/api/organizations/${orgA}/bookings/${bookingId}/confirm`, tokenA);
+  assert.equal(confirmed.status, 200);
+  notif = await waitNotification(bookingId, 'booking_confirmed');
+  assert.equal(notif.length, 1);
+  assert.equal(notif[0].user_id, userB.id);
+
+  const cancelDep = await makeDeparture({ capacity: 10 });
+  const toCancel = await api('POST', `/api/organizations/${orgA}/departures/${cancelDep.id}/bookings`, tokenB, {
+    participants: P1,
+    traveler_user_id: userB.id,
+  });
+  const cancelId = toCancel.json.data.booking.id;
+  await api('POST', `/api/organizations/${orgA}/bookings/${cancelId}/cancel`, tokenA, { reason: 'uji cancel' });
+  notif = await waitNotification(cancelId, 'booking_cancelled');
+  assert.match(notif[0].body, /uji cancel/);
+
+  const expireDep = await makeDeparture({ capacity: 10 });
+  const toExpire = await api('POST', `/api/organizations/${orgA}/departures/${expireDep.id}/bookings`, tokenB, {
+    participants: P1,
+    traveler_user_id: userB.id,
+  });
+  const expireId = toExpire.json.data.booking.id;
+  await pool.query(`UPDATE package_bookings SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, [expireId]);
+  await api('GET', `/api/organizations/${orgA}/departures/${expireDep.id}/availability`, tokenA);
+  notif = await waitNotification(expireId, 'booking_expired');
+  assert.equal(notif[0].user_id, userB.id);
+});
+
+test('booking dengan traveler_user_id tidak dikenal ditolak', async () => {
+  const dep = await makeDeparture({ capacity: 5 });
+  const r = await api('POST', `/api/organizations/${orgA}/departures/${dep.id}/bookings`, tokenA, {
+    participants: P1,
+    traveler_user_id: '00000000-0000-4000-8000-000000000000',
+  });
+  assert.equal(r.status, 400);
 });
 
 test('update departure: capacity < seats_taken ditolak', async () => {

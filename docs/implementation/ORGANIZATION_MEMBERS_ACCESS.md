@@ -114,8 +114,8 @@ Metadata berisi id/role/email ringkas (tanpa token).
   konsekuensi role
 - audit: semua action manajemen anggota tercatat
 
-Combined organization suite: **84/84 pass**.
-Full `npm test`: **129 pass / 11 fail** — hanya `tests/money.test.js`
+Combined organization suite: **87/87 pass**.
+Full `npm test`: **132 pass / 11 fail** — hanya `tests/money.test.js`
 (env Midtrans, bukan regresi).
 
 ## 7. Known limitations / next

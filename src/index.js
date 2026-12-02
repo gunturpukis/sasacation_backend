@@ -379,7 +379,7 @@ app.listen(PORT, async () => {
   await checkEmbeddingCount();
   console.log(isFirebaseReady()
     ? '✅ Firebase Admin siap — login Firebase & push notification aktif'
-    : '⚠️  Firebase Admin belum dikonfigurasi — isi FIREBASE_SERVICE_ACCOUNT_PATH di .env');
+    : '⚠️  Firebase Admin belum dikonfigurasi — isi FIREBASE_SERVICE_ACCOUNT_PATH/JSON atau FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY di .env');
  
   console.log(`\nAkun default:`);
   console.log(`  Admin → admin@sasacation.com / admin123`);

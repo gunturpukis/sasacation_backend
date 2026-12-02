@@ -23,6 +23,7 @@ const EMAILS = [EMAIL_A, EMAIL_B, EMAIL_C];
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 let server = null;
 let tokenA, tokenB, tokenC;
+let userA, userB;
 let orgA;
 let packageId;
 let departureId;
@@ -48,6 +49,21 @@ async function waitHealthy() {
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error('server tidak nyala');
+}
+
+async function waitNotification(bookingId, type, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query(
+      `SELECT id, user_id, title, body, type, data FROM notifications
+       WHERE data->>'bookingId' = $1 AND type = $2
+       ORDER BY created_at ASC`,
+      [bookingId, type]
+    );
+    if (rows.length) return rows;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`notifikasi ${type} untuk booking ${bookingId} tidak muncul`);
 }
 
 async function cleanup() {
@@ -152,6 +168,7 @@ before(async () => {
   const b = await reg('Pay B', EMAIL_B);
   const c = await reg('Pay C', EMAIL_C);
   tokenA = a.token; tokenB = b.token; tokenC = c.token;
+  userA = a.user; userB = b.user;
 
   const org = await api('POST', '/api/organizations', tokenA, { name: 'Pay Org A', slug: 'pay-org-a' });
   assert.equal(org.status, 201, JSON.stringify(org.json));
@@ -360,6 +377,74 @@ test('booking non-IDR ditolak untuk pembayaran', async () => {
 
   const r = await makeIntent(created.json.data.booking.id);
   assert.equal(r.status, 400);
+});
+
+test('notifikasi traveler: success, failed, expired, refund + dedupe', async () => {
+  const dep = await makeDeparture();
+  const booking = await makeBooking(dep, { traveler_user_id: userA.id });
+  const intent = await makeIntent(booking.id, tokenB);
+  assert.equal(intent.status, 201, JSON.stringify(intent.json));
+  const attempt = intent.json.data;
+  const gross = String(attempt.amount);
+
+  const settlePayload = {
+    orderId: attempt.provider_order_id,
+    grossAmount: gross,
+    transactionStatus: 'settlement',
+  };
+  await sendWebhook(settlePayload);
+  let notif = await waitNotification(booking.id, 'payment_success');
+  assert.equal(notif.length, 1);
+  assert.equal(notif[0].user_id, userA.id);
+  assert.equal(notif[0].data.action.route, 'booking_detail');
+  assert.equal(notif[0].data.bookingType, 'package');
+  assert.equal(notif[0].data.organizationId, orgA);
+
+  await sendWebhook(settlePayload);
+  await new Promise((r) => setTimeout(r, 300));
+  const dup = await pool.query(
+    `SELECT COUNT(*)::int AS n FROM notifications WHERE data->>'bookingId' = $1 AND type = 'payment_success'`,
+    [booking.id]
+  );
+  assert.equal(dup.rows[0].n, 1);
+
+  const failedBooking = await makeBooking(await makeDeparture(), { traveler_user_id: userA.id });
+  const failedIntent = (await makeIntent(failedBooking.id, tokenB)).json.data;
+  await sendWebhook({
+    orderId: failedIntent.provider_order_id,
+    grossAmount: String(failedIntent.amount),
+    transactionStatus: 'deny',
+    fraudStatus: 'deny',
+  });
+  notif = await waitNotification(failedBooking.id, 'payment_failed');
+  assert.equal(notif[0].user_id, userA.id);
+
+  const expiredBooking = await makeBooking(await makeDeparture(), { traveler_user_id: userA.id });
+  const expiredIntent = (await makeIntent(expiredBooking.id, tokenB)).json.data;
+  await sendWebhook({
+    orderId: expiredIntent.provider_order_id,
+    grossAmount: String(expiredIntent.amount),
+    transactionStatus: 'expire',
+  });
+  notif = await waitNotification(expiredBooking.id, 'payment_expired');
+  assert.equal(notif[0].user_id, userA.id);
+
+  const refundBooking = await makeBooking(await makeDeparture(), { traveler_user_id: userA.id });
+  const refundIntent = (await makeIntent(refundBooking.id, tokenB)).json.data;
+  const refundGross = String(refundIntent.amount);
+  await sendWebhook({
+    orderId: refundIntent.provider_order_id,
+    grossAmount: refundGross,
+    transactionStatus: 'settlement',
+  });
+  await waitNotification(refundBooking.id, 'payment_success');
+  await sendWebhook({
+    orderId: refundIntent.provider_order_id,
+    grossAmount: refundGross,
+    transactionStatus: 'refund',
+  });
+  notif = await waitNotification(refundBooking.id, 'payment_refunded');
+  assert.equal(notif[0].user_id, userA.id);
 });
 
 test('list payments mengembalikan attempt & event', async () => {

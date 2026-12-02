@@ -10,6 +10,7 @@
 const crypto = require('crypto');
 const pool = require('../config/db');
 const { recordAudit } = require('../services/auditLogService');
+const { notifyBookingEvent } = require('../services/orgBookingNotificationService');
 const { UUID_RE } = require('../middleware/organization');
 
 const MAX_NAME = 200;
@@ -82,6 +83,7 @@ function newBookingCode() {
 // sekali (dijaga status transition + row lock). Dipanggil lazily.
 async function expireOverdueBookings(orgId) {
   const client = await pool.connect();
+  const expiredBookingIds = [];
   try {
     await client.query('BEGIN');
     const { rows } = await client.query(
@@ -114,8 +116,14 @@ async function expireOverdueBookings(orgId) {
          VALUES ($1, 'pending', 'expired', 'reservation expired')`,
         [b.id]
       );
+      expiredBookingIds.push(b.id);
     }
     await client.query('COMMIT');
+
+    // Setelah commit: notifikasi tidak boleh menunjuk state yang rollback.
+    for (const bookingId of expiredBookingIds) {
+      notifyBookingEvent(bookingId, 'booking_expired');
+    }
   } catch (e) {
     await client.query('ROLLBACK');
     console.error('[expireOverdueBookings] gagal:', e.message);
@@ -568,6 +576,14 @@ const createBooking = async (req, res) => {
       }
     }
 
+    if (body.traveler_user_id) {
+      const t = await client.query(`SELECT id FROM users WHERE id = $1`, [body.traveler_user_id]);
+      if (!t.rowCount) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'traveler_user_id tidak ditemukan' });
+      }
+    }
+
     const reserve = await client.query(
       `UPDATE departures
        SET seats_taken = seats_taken + $1, updated_at = NOW()
@@ -660,6 +676,7 @@ const createBooking = async (req, res) => {
       },
       req,
     });
+    notifyBookingEvent(booking.id, 'booking_created');
     return res.status(201).json({ success: true, data: { booking, participants } });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -798,6 +815,7 @@ const confirmBooking = async (req, res) => {
       metadata: { status: rows[0].status },
       req,
     });
+    notifyBookingEvent(rows[0].id, 'booking_confirmed');
     return res.json({ success: true, message: 'Booking dikonfirmasi', data: rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');
@@ -864,6 +882,7 @@ const cancelBooking = async (req, res) => {
       metadata: { status: rows[0].status, reason: req.body?.reason || null },
       req,
     });
+    notifyBookingEvent(rows[0].id, 'booking_cancelled', { reason: req.body?.reason || null });
     return res.json({ success: true, message: 'Booking dibatalkan', data: rows[0] });
   } catch (e) {
     await client.query('ROLLBACK');

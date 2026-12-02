@@ -4,11 +4,13 @@
 //   1. Verifikasi ID token dari Firebase Auth (login Google/Apple/Email di app)
 //   2. Mengirim push notification lewat Firebase Cloud Messaging (FCM)
 //
-// Credential diambil dari salah satu:
+// Credential diambil dari salah satu (prioritas atas ke bawah):
 //   - FIREBASE_SERVICE_ACCOUNT_JSON (isi JSON service account sebagai string, dipakai saat deploy)
 //   - FIREBASE_SERVICE_ACCOUNT_PATH (path ke file JSON, dipakai untuk lokal)
+//   - FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY
+//     (dipisah per variabel, umum di platform deploy)
 //
-// Kalau keduanya tidak ada, admin SDK sengaja TIDAK di-init supaya server tetap
+// Kalau semuanya tidak ada, admin SDK sengaja TIDAK di-init supaya server tetap
 // bisa jalan untuk fitur lain (hotels, explore, dst) — hanya endpoint yang
 // butuh Firebase yang akan menolak request dengan pesan jelas.
 
@@ -27,6 +29,19 @@ function loadServiceAccount() {
     // eslint-disable-next-line import/no-dynamic-require, global-require
     return require(require('path').resolve(process.env.FIREBASE_SERVICE_ACCOUNT_PATH));
   }
+
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY;
+  if (projectId && clientEmail && rawPrivateKey) {
+    return {
+      type: 'service_account',
+      project_id: projectId,
+      client_email: clientEmail,
+      // Platform deploy sering menyimpan newline sebagai literal "\n".
+      private_key: rawPrivateKey.replace(/\\n/g, '\n'),
+    };
+  }
   return null;
 }
 
@@ -37,7 +52,7 @@ try {
     app = initializeApp({ credential: cert(serviceAccount) });
     console.log('✅ Firebase Admin SDK aktif (Auth + FCM siap dipakai)');
   } else {
-    console.warn('⚠️  Firebase Admin SDK TIDAK di-init — FIREBASE_SERVICE_ACCOUNT_PATH/JSON belum diisi di .env');
+    console.warn('⚠️  Firebase Admin SDK TIDAK di-init — isi FIREBASE_SERVICE_ACCOUNT_PATH/JSON atau FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY');
     console.warn('   Endpoint /api/auth/firebase dan /api/notifications/* akan menolak request.');
   }
 } catch (err) {

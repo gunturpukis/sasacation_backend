@@ -235,9 +235,9 @@ worker interval 100ms):
 - **queue cap:** create job while pending ≥ `AI_MAX_QUEUED_PER_ORG` → `429`
 
 Combined organization suite (Fase 1–5B + audit + hardening + members):
-**84/84 pass** (the old global organization-count assertion was scoped to
+**87/87 pass** (the old global organization-count assertion was scoped to
 avoid cross-file parallel interference).
-Full `npm test`: **129 pass / 11 fail**, all failures remain in
+Full `npm test`: **132 pass / 11 fail**, all failures remain in
 `tests/money.test.js` due to missing Midtrans credentials (environmental).
 
 ## 7. Known limitations / next

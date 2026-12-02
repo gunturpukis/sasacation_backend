@@ -20,7 +20,7 @@ async function main() {
   const [token, title, body] = process.argv.slice(2);
 
   if (!isFirebaseReady()) {
-    console.error('❌ Firebase Admin belum dikonfigurasi. Isi FIREBASE_SERVICE_ACCOUNT_PATH atau FIREBASE_SERVICE_ACCOUNT_JSON di .env terlebih dahulu.');
+    console.error('❌ Firebase Admin belum dikonfigurasi. Isi FIREBASE_SERVICE_ACCOUNT_PATH/JSON atau FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY di .env terlebih dahulu.');
     process.exit(1);
   }
 

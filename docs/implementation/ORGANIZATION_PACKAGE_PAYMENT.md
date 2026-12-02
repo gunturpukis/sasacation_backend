@@ -50,8 +50,9 @@ Command: `npm run db:migrate:org-payments` (idempotent, transactional).
   provider_order_id, transaction_status, status_code, fraud_status,
   gross_amount (text), event_key **UNIQUE**, payload JSONB, created_at.
 - Indexes: `(booking_id, created_at)`, `(provider_order_id)`.
-- `event_key = sha256(order_id|status_code|gross_amount|signature_key)` → dedupe
-  exact duplicate notifications.
+- `event_key = sha256(order_id|status_code|gross_amount|signature_key|transaction_status|fraud_status)`
+  → dedupe exact retry, tetapi settlement/refund dengan signature sama tetap
+  dianggap event berbeda.
 
 ### Impact & rollback
 - Impact: new tables only; no backfill; legacy flows unaffected.
@@ -92,7 +93,9 @@ Command: `npm run db:migrate:org-payments` (idempotent, transactional).
 3. **Amount check:** `gross_amount` must equal attempt amount (cents compare).
    Mismatch → `200 { success:false }`, no state change.
 4. **Dedupe:** insert event with `ON CONFLICT (event_key) DO NOTHING`; duplicate
-   → `200 { success:true, duplicate:true }`.
+   → `200 { success:true, duplicate:true }`. `event_key` menyertakan
+   `transaction_status` + `fraud_status` karena signature Midtrans tidak memuat
+   status.
 5. **State machine** (booking locked `FOR UPDATE`, transitions guarded by
    `status='pending'`):
    - `settlement`, `capture` (fraud `accept`) → booking `confirmed` (seats kept).
@@ -109,7 +112,28 @@ Command: `npm run db:migrate:org-payments` (idempotent, transactional).
 Seat release uses the guarded update + `GREATEST(seats_taken - n, 0)` exactly
 once, consistent with Fase 3A cancel/expiry.
 
-## 6. Configuration
+## 6. Notifikasi traveler
+
+Service: `src/services/orgBookingNotificationService.js` (shared dengan 3A).
+
+Event pembayaran → tipe notifikasi:
+
+| Kondisi | Type | Kapan |
+|---|---|---|
+| settlement/capture | `payment_success` | booking `pending` baru menjadi `confirmed` |
+| deny/cancel/failure | `payment_failed` | booking `pending` menjadi `cancelled` |
+| expire | `payment_expired` | booking `pending` menjadi `expired` |
+| refund/partial_refund | `payment_refunded` | event refund baru dicatat |
+
+- Hanya ke `traveler_user_id`; best-effort, disimpan in-app dulu lalu push.
+- Duplicate webhook yang terdedupe **tidak** mengirim notifikasi kedua.
+- Late failure setelah settlement tidak mengirim notifikasi kegagalan.
+- Payload `action` = `booking_detail` (`bookingId`), plus `bookingType='package'`
+  dan `organizationId`.
+- Event refund kini diproses sebagai event berbeda walau signature-nya sama
+  dengan settlement (perbaikan `event_key`).
+
+## 7. Configuration
 
 | Env | Purpose |
 |---|---|
@@ -121,9 +145,9 @@ once, consistent with Fase 3A cancel/expiry.
 If server/client key are absent and mock is off, payment-intent returns `503`;
 webhooks are rejected (signature cannot be verified).
 
-## 7. Tests
+## 8. Tests
 
-`tests/org-payments.test.js` — **11 tests, all pass** (offline via
+`tests/org-payments.test.js` — **12 tests, all pass** (offline via
 `MIDTRANS_MOCK=true` + dummy server key):
 
 - auth 401 / non-member 404 for intent and payment list
@@ -137,18 +161,21 @@ webhooks are rejected (signature cannot be verified).
 - confirmed booking cannot create a new intent (409)
 - non-IDR booking rejected (400)
 - payment list returns attempts + events
+- notifikasi traveler success/failed/expired/refunded, termasuk dedupe webhook
+  dan refund setelah settlement
 
-Combined organization suite (Fase 1–3B): **53/53 pass**.
-Full `npm test`: **98 pass / 11 fail**, all failures remain in
+Combined organization suite: **87/87 pass**.
+Full `npm test`: **132 pass / 11 fail**, all failures remain in
 `tests/money.test.js` due to missing Midtrans credentials (environmental).
 
-## 8. Known limitations / next
+## 9. Known limitations / next
 
 - No settlement/payout to operators; no tax.
-- No automatic gateway refund; refund events are recorded only.
+- No automatic gateway refund; refund events are recorded only (notification
+  wording says "dicatat", not "dana sudah kembali").
 - No reconciliation job for "paid after booking expired" (event is recorded;
   needs manual refund/ops decision).
-- No customer notifications on payment success (existing Firebase push pattern
-  can be added later).
+- Traveler-facing package booking detail endpoint belum ada; action
+  `booking_detail` + `bookingType='package'` perlu resolver di Flutter.
 - Payment intent holds a booking row lock during the Midtrans call; acceptable
   for MVP, revisit if gateway latency becomes an issue.

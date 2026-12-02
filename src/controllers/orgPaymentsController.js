@@ -15,6 +15,7 @@ const pool = require('../config/db');
 const { recordAudit } = require('../services/auditLogService');
 const { UUID_RE } = require('../middleware/organization');
 const { expireOverdueBookings } = require('./orgDeparturesController');
+const { notifyBookingEvent } = require('../services/orgBookingNotificationService');
 const packagePaymentService = require('../services/packagePaymentService');
 
 const PROVIDER = 'midtrans';
@@ -52,10 +53,14 @@ function mapMidtransToAttempt(transactionStatus, fraudStatus) {
   }
 }
 
-function eventKey({ orderId, statusCode, grossAmount, signatureKey }) {
+function eventKey({ orderId, statusCode, grossAmount, signatureKey, transactionStatus, fraudStatus }) {
+  // Midtrans signature TIDAK memuat transaction_status, sehingga settlement dan
+  // refund untuk order yang sama bisa punya signature identik. event_key wajib
+  // menyertakan status (dan fraud_status) supaya event berbeda tidak dianggap
+  // duplikat, sementara retry payload yang benar-benar sama tetap terdedupe.
   return crypto
     .createHash('sha256')
-    .update(`${orderId}|${statusCode}|${grossAmount}|${signatureKey}`)
+    .update(`${orderId}|${statusCode}|${grossAmount}|${signatureKey}|${transactionStatus}|${fraudStatus || ''}`)
     .digest('hex');
 }
 
@@ -322,7 +327,7 @@ const handlePackageMidtransWebhook = async (req, res) => {
       return res.status(200).json({ success: false, message: 'Amount mismatch' });
     }
 
-    const key = eventKey({ orderId, statusCode, grossAmount, signatureKey });
+    const key = eventKey({ orderId, statusCode, grossAmount, signatureKey, transactionStatus, fraudStatus });
     const eventIns = await client.query(
       `INSERT INTO package_payment_events
          (organization_id, booking_id, attempt_id, provider_order_id, transaction_status,
@@ -379,6 +384,7 @@ const handlePackageMidtransWebhook = async (req, res) => {
 
     const reason = `midtrans ${transactionStatus}${fraudStatus ? ` (${fraudStatus})` : ''}`;
     let bookingStatus = booking.status;
+    let notificationEvent = null;
 
     if (SUCCESS_STATUSES.includes(mapped) && booking.status === 'pending') {
       const upd = await client.query(
@@ -389,6 +395,7 @@ const handlePackageMidtransWebhook = async (req, res) => {
       );
       if (upd.rowCount) {
         bookingStatus = 'confirmed';
+        notificationEvent = 'payment_success';
         await client.query(
           `INSERT INTO booking_status_history (booking_id, from_status, to_status, reason)
            VALUES ($1, 'pending', 'confirmed', $2)`,
@@ -405,6 +412,7 @@ const handlePackageMidtransWebhook = async (req, res) => {
       );
       if (upd.rowCount) {
         bookingStatus = toStatus;
+        notificationEvent = mapped === 'expire' ? 'payment_expired' : 'payment_failed';
         await client.query(
           `UPDATE departures
            SET seats_taken = GREATEST(seats_taken - $1, 0), updated_at = NOW()
@@ -419,7 +427,16 @@ const handlePackageMidtransWebhook = async (req, res) => {
       }
     }
 
+    if (REFUND_STATUSES.includes(mapped)) {
+      notificationEvent = 'payment_refunded';
+    }
+
     await client.query('COMMIT');
+
+    if (notificationEvent) {
+      notifyBookingEvent(booking.id, notificationEvent);
+    }
+
     return res.status(200).json({
       success: true,
       data: { order_id: orderId, attempt_status: nextAttemptStatus, booking_status: bookingStatus },
