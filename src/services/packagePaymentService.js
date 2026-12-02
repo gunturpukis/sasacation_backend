@@ -22,6 +22,25 @@ function notConfiguredError() {
 }
 
 /**
+ * Tarif komisi Sasacation yang dipotong dari total booking sebelum payout ke
+ * operator. Dikonfigurasi via PAYOUT_COMMISSION_RATE_PCT (default 12%).
+ * Nilai dikembalikan sebagai integer (satuan terkecil mata uang, asumsi IDR).
+ */
+function commissionRatePct() {
+  const r = Number(process.env.PAYOUT_COMMISSION_RATE_PCT);
+  if (!Number.isFinite(r) || r < 0 || r > 100) return 12;
+  return r;
+}
+
+function computeCommission(totalIdr) {
+  const total = Math.max(Math.round(Number(totalIdr) || 0), 0);
+  const rate = commissionRatePct();
+  const commission = Math.round((total * rate) / 100);
+  const net = Math.max(total - commission, 0);
+  return { total, rate, commission, net };
+}
+
+/**
  * Buat transaksi Snap. Dalam mode mock tidak menyentuh jaringan dan
  * mengembalikan token/redirect palsu yang deterministik untuk test.
  */
@@ -47,4 +66,6 @@ module.exports = {
   isConfigured,
   createSnapTransaction,
   verifySignature,
+  commissionRatePct,
+  computeCommission,
 };

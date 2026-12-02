@@ -35,6 +35,7 @@
     "db:migrate:org-catalog": "node src/config/migrateOrgCatalog.js",
     "db:migrate:org-departures": "node src/config/migrateOrgDepartures.js",
     "db:migrate:org-payments": "node src/config/migrateOrgPayments.js",
+    "db:migrate:org-payouts": "node src/config/migrateOrgPayouts.js",
     "db:migrate:org-operations": "node src/config/migrateOrgOperations.js",
     "db:migrate:org-ai": "node src/config/migrateOrgAi.js",
     "ai:smoke": "node scripts/ai-smoke.js",

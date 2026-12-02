@@ -239,6 +239,7 @@ const loyaltyRoutes   = require('./routes/loyalty');
 const tasksRoutes     = require('./routes/tasks');
 const weatherRoutes   = require('./routes/weather');
 const organizationsRoutes = require('./routes/organizations');
+const travelerPackagesRoutes = require('./routes/travelerPackages');
 const packagePaymentsRoutes = require('./routes/packagePayments');
 const { startAiWorker } = require('./workers/aiWorker');
 const { loginLimiter, aiLimiter, generalLimiter } = require('./middleware/rateLimiter');
@@ -310,6 +311,7 @@ app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/tasks', tasksRoutes);
 app.use('/api/weather', weatherRoutes);
 app.use('/api/organizations', organizationsRoutes);
+app.use('/api/traveler', travelerPackagesRoutes);
 app.use('/api/package-payments', packagePaymentsRoutes);
  
 app.get('/health', async (_req, res) => {
@@ -351,6 +353,7 @@ app.get('/', (_req, res) => {
       tasks:          'POST /api/tasks | GET /api/tasks/my | PUT /api/tasks/:id | PATCH /api/tasks/:id/done | DELETE /api/tasks/:id',
       weather:        'GET /api/weather?lat=&lng= (publik)',
       organizations:  'POST /api/organizations | GET /api/organizations | GET /api/organizations/:organizationId',
+      traveler:       'GET /api/traveler/packages | /packages/:id | /packages/:id/departures (publik) | POST /packages/:id/departures/:departureId/bookings | GET /package-bookings | GET /package-bookings/:id | POST /package-bookings/:id/cancel (auth)',
       orgMembers:     'GET /members | GET/POST /members/invitations | DELETE /members/invitations/:id | POST /members/invitations/accept | PATCH/DELETE /members/:membershipId | POST /members/transfer-ownership',
       orgCrm:         'GET/POST /api/organizations/:id/customers | GET/PATCH /customers/:customerId | GET/POST /customers/:customerId/notes | GET/POST /leads | GET/PATCH /leads/:leadId',
       orgCatalog:     'GET/POST /api/organizations/:id/packages | GET/PATCH /packages/:packageId | POST /publish|/archive | media/inclusions/exclusions/itinerary',

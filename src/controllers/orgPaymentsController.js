@@ -82,6 +82,9 @@ function attemptView(a) {
     redirect_url: a.redirect_url,
     expires_at: a.expires_at,
     paid_at: a.paid_at,
+    commission_amount: a.commission_amount,
+    net_amount: a.net_amount,
+    payout_status: a.payout_status,
     created_at: a.created_at,
     updated_at: a.updated_at,
   };
@@ -107,34 +110,64 @@ async function resolveCustomer(client, organizationId, booking) {
   return customer;
 }
 
-// ─── Payment intent (organization-scoped) ──────────────────────────────────
+// ─── Payment intent (organization- or traveler-scoped) ─────────────────────
 
-const createPaymentIntent = async (req, res) => {
-  const { organizationId, bookingId } = req.params;
+/**
+ * Membuat intent pembayaran untuk booking.
+ *
+ * `organizationId` (staff) atau `travelerUserId` (pemilik booking) menentukan
+ * scope otorisasi. Booking selalu dikunci dengan filter kepemilikan tersebut;
+ * nilai kepemilikan dari client tidak pernah dipercaya.
+ */
+async function createPaymentIntentScoped(
+  req,
+  res,
+  { bookingId, organizationId, travelerUserId }
+) {
   if (!isUuid(bookingId)) {
     return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
   }
 
+  let scopeOrganizationId = organizationId;
+  if (!scopeOrganizationId) {
+    if (!travelerUserId) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+    }
+    const owner = await pool.query(
+      `SELECT organization_id FROM package_bookings
+       WHERE id = $1 AND traveler_user_id = $2`,
+      [bookingId, travelerUserId]
+    );
+    if (!owner.rowCount) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+    }
+    scopeOrganizationId = owner.rows[0].organization_id;
+  }
+
   try {
-    await expireOverdueBookings(organizationId);
+    await expireOverdueBookings(scopeOrganizationId);
   } catch {
     return res.status(500).json({ success: false, message: 'Server error' });
   }
+
+  const ownerColumn = organizationId ? 'organization_id' : 'traveler_user_id';
+  const ownerValue = organizationId || travelerUserId;
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const bRes = await client.query(
       `SELECT * FROM package_bookings
-       WHERE id = $1 AND organization_id = $2
+       WHERE id = $1 AND ${ownerColumn} = $2
        FOR UPDATE`,
-      [bookingId, organizationId]
+      [bookingId, ownerValue]
     );
     if (!bRes.rowCount) {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
     }
     const booking = bRes.rows[0];
+    const bookingOrganizationId = booking.organization_id;
 
     if (booking.status !== 'pending') {
       await client.query('ROLLBACK');
@@ -165,7 +198,7 @@ const createPaymentIntent = async (req, res) => {
       return res.json({ success: true, message: 'Payment intent aktif', data: attemptView(existing.rows[0]) });
     }
 
-    const customer = await resolveCustomer(client, organizationId, booking);
+    const customer = await resolveCustomer(client, bookingOrganizationId, booking);
     const orderId = buildOrderId(booking.booking_code);
     const grossAmount = Math.round(total);
 
@@ -191,7 +224,7 @@ const createPaymentIntent = async (req, res) => {
        VALUES ($1,$2,$3,$4,'pending',$5,'IDR',$6,$7,$8,$9::jsonb)
        RETURNING *`,
       [
-        organizationId,
+        bookingOrganizationId,
         booking.id,
         PROVIDER,
         orderId,
@@ -205,7 +238,7 @@ const createPaymentIntent = async (req, res) => {
 
     await client.query('COMMIT');
     await recordAudit({
-      organizationId,
+      organizationId: bookingOrganizationId,
       actorUserId: req.user.id,
       action: 'payments.intent.created',
       resourceType: 'payment_attempt',
@@ -231,27 +264,38 @@ const createPaymentIntent = async (req, res) => {
   }
 };
 
-const listBookingPayments = async (req, res) => {
+const createPaymentIntent = (req, res) => {
   const { organizationId, bookingId } = req.params;
+  return createPaymentIntentScoped(req, res, { bookingId, organizationId });
+};
+
+async function listBookingPaymentsScoped(
+  req,
+  res,
+  { bookingId, organizationId, travelerUserId }
+) {
   if (!isUuid(bookingId)) {
     return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
   }
+  const ownerColumn = organizationId ? 'organization_id' : 'traveler_user_id';
+  const ownerValue = organizationId || travelerUserId;
   try {
     const b = await pool.query(
-      `SELECT id, status, total, currency FROM package_bookings
-       WHERE id = $1 AND organization_id = $2`,
-      [bookingId, organizationId]
+      `SELECT id, status, total, currency, organization_id FROM package_bookings
+       WHERE id = $1 AND ${ownerColumn} = $2`,
+      [bookingId, ownerValue]
     );
     if (!b.rowCount) {
       return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
     }
+    const row = b.rows[0];
     const [attempts, events] = await Promise.all([
       pool.query(
         `SELECT * FROM package_payment_attempts
          WHERE booking_id = $1 AND organization_id = $2
          ORDER BY created_at DESC
          LIMIT 50`,
-        [bookingId, organizationId]
+        [bookingId, row.organization_id]
       ),
       pool.query(
         `SELECT id, provider_order_id, transaction_status, status_code, fraud_status,
@@ -260,13 +304,18 @@ const listBookingPayments = async (req, res) => {
          WHERE booking_id = $1 AND organization_id = $2
          ORDER BY created_at DESC, id DESC
          LIMIT 100`,
-        [bookingId, organizationId]
+        [bookingId, row.organization_id]
       ),
     ]);
     return res.json({
       success: true,
       data: {
-        booking: b.rows[0],
+        booking: {
+          id: row.id,
+          status: row.status,
+          total: row.total,
+          currency: row.currency,
+        },
         attempts: attempts.rows.map(attemptView),
         events: events.rows,
       },
@@ -275,6 +324,11 @@ const listBookingPayments = async (req, res) => {
     console.error('[listBookingPayments] gagal:', e.message);
     return res.status(500).json({ success: false, message: 'Server error' });
   }
+}
+
+const listBookingPayments = (req, res) => {
+  const { organizationId, bookingId } = req.params;
+  return listBookingPaymentsScoped(req, res, { bookingId, organizationId });
 };
 
 // ─── Midtrans webhook (publik, signature-verified) ─────────────────────────
@@ -401,6 +455,24 @@ const handlePackageMidtransWebhook = async (req, res) => {
            VALUES ($1, 'pending', 'confirmed', $2)`,
           [booking.id, reason]
         );
+        // Catat komisi Sasacation & jumlah bersih untuk payout ke operator.
+        // Simpan di savepoint supaya gagalnya tidak membatalkan konfirmasi booking.
+        try {
+          await client.query('SAVEPOINT commission_sp');
+          const { commission, net } = packagePaymentService.computeCommission(
+            booking.total
+          );
+          await client.query(
+            `UPDATE package_payment_attempts
+             SET commission_amount = $1, net_amount = $2, payout_status = 'pending'
+             WHERE id = $3`,
+            [commission, net, attempt.id]
+          );
+          await client.query('RELEASE SAVEPOINT commission_sp');
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT commission_sp').catch(() => {});
+          console.error('[webhook] komisi gagal dicatat:', e.message);
+        }
       }
     } else if (FAILURE_STATUSES.includes(mapped) && booking.status === 'pending') {
       const toStatus = mapped === 'expire' ? 'expired' : 'cancelled';
@@ -454,5 +526,7 @@ const handlePackageMidtransWebhook = async (req, res) => {
 module.exports = {
   createPaymentIntent,
   listBookingPayments,
+  createPaymentIntentScoped,
+  listBookingPaymentsScoped,
   handlePackageMidtransWebhook,
 };

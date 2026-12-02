@@ -905,4 +905,8 @@ module.exports = {
   confirmBooking,
   cancelBooking,
   expireOverdueBookings,
+  // Dipakai ulang oleh travelerPackagesController agar aturan validasi dan
+  // kelayakan booking tidak terduplikasi/berbeda.
+  isBookable,
+  validateParticipants,
 };
