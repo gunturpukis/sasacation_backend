@@ -205,10 +205,14 @@ npm run ai:smoke
 | `AI_COST_PER_1K_TOKENS` | Cost estimate rate for usage (default 0) |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_EMBED_MODEL` | Real AI/embedding |
 | `AI_SMOKE_TIMEOUT_MS` | Timeout smoke test (default 180000) |
+| `AI_REQUEST_TIMEOUT_MS` | Timeout generate Ollama (default 120000) |
+| `AI_EMBED_TIMEOUT_MS` | Timeout embedding Ollama (default 30000) |
+| `AI_MAX_QUEUED_PER_ORG` | Batas job queued+running per org (default 100) |
+| `ORG_AI_RATE_LIMIT_MAX` | Rate limit endpoint AI mahal per IP/menit (default 120) |
 
 ## 6. Tests
 
-`tests/org-ai.test.js` — **12 tests, all pass** (offline `AI_MOCK=true`,
+`tests/org-ai.test.js` — **13 tests, all pass** (offline `AI_MOCK=true`,
 worker interval 100ms):
 
 - auth 401 / non-member 404; staff & finance denied manage; staff denied usage
@@ -228,11 +232,12 @@ worker interval 100ms):
   finance allowed and staff/non-member denied
 - **notification:** a succeeded job writes an in-app `ai_job` notification with
   the matching `job_id`, `job_type`, and `status`
+- **queue cap:** create job while pending ≥ `AI_MAX_QUEUED_PER_ORG` → `429`
 
-Combined organization suite (Fase 1–5B): **72/72 pass** (the old global
-organization-count assertion was scoped to avoid cross-file parallel
-interference).
-Full `npm test`: **117 pass / 11 fail**, all failures remain in
+Combined organization suite (Fase 1–5B + audit + hardening + members):
+**84/84 pass** (the old global organization-count assertion was scoped to
+avoid cross-file parallel interference).
+Full `npm test`: **129 pass / 11 fail**, all failures remain in
 `tests/money.test.js` due to missing Midtrans credentials (environmental).
 
 ## 7. Known limitations / next
@@ -243,7 +248,9 @@ Full `npm test`: **117 pass / 11 fail**, all failures remain in
   read in-app `ai_job` notifications.
 - Performance metrics are per-organization job latencies over 7 days, not a
   full APM/metrics backend.
-- No usage quotas/billing/rate limits per organization.
+- Rate limit masih per-IP (`ORG_AI_RATE_LIMIT_MAX`), belum quota billing per
+  organisasi.
+- Queue cap bersifat best-effort (cek-lalu-insert, tidak atomik).
 - No dedicated audit log for AI actions beyond job/usage records.
 - Cost estimate is a configurable approximation; token counts come from Ollama
   response metadata.

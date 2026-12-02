@@ -411,3 +411,20 @@ test('notifikasi in-app tercatat saat job selesai', async () => {
   assert.ok(row.title.length > 0);
   assert.ok(row.body.includes('knowledge_answer'));
 });
+
+test('queue cap: menolak job baru saat pending mencapai batas', async () => {
+  await pool.query(
+    `INSERT INTO ai_jobs
+       (organization_id, created_by, job_type, status, input, provider, model, started_at)
+     SELECT $1, $2, 'knowledge_answer', 'running', '{}'::jsonb, 'mock', 'mock-copilot', NOW()
+     FROM generate_series(1, 100)`,
+    [orgA, userIdA]
+  );
+
+  const res = await createJob(tokenA, {
+    job_type: 'knowledge_answer',
+    input: { question: 'Apa kebijakan refund?' },
+  });
+  assert.equal(res.status, 429, JSON.stringify(res.json));
+  assert.ok(res.json.message.includes('pending'));
+});

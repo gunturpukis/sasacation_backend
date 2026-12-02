@@ -18,6 +18,8 @@ const IS_MOCK = process.env.AI_MOCK === 'true';
 const RAG_TOP_K = Number(process.env.AI_RAG_TOP_K || 5);
 const RAG_MIN_SIMILARITY = Number(process.env.AI_RAG_MIN_SIMILARITY || 0.3);
 const COST_PER_1K_TOKENS = Number(process.env.AI_COST_PER_1K_TOKENS || 0);
+const AI_REQUEST_TIMEOUT_MS = Math.max(Number(process.env.AI_REQUEST_TIMEOUT_MS || 120000), 1000);
+const AI_EMBED_TIMEOUT_MS = Math.max(Number(process.env.AI_EMBED_TIMEOUT_MS || 30000), 1000);
 
 const JOB_TYPES = ['package_draft', 'itinerary_draft', 'customer_reply', 'knowledge_answer'];
 
@@ -49,13 +51,28 @@ function mockEmbed(text) {
   return vec;
 }
 
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error(`Ollama timeout setelah ${timeoutMs}ms`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function embedText(text) {
   if (IS_MOCK) return mockEmbed(text);
-  const res = await fetch(`${OLLAMA_URL}/api/embeddings`, {
+  const res = await fetchWithTimeout(`${OLLAMA_URL}/api/embeddings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: OLLAMA_EMBED_MODEL, prompt: text }),
-  });
+  }, AI_EMBED_TIMEOUT_MS);
   if (!res.ok) throw new Error(`Ollama embed error: ${await res.text()}`);
   const data = await res.json();
   if (!Array.isArray(data.embedding)) throw new Error('Embedding tidak valid dari Ollama');
@@ -91,7 +108,7 @@ function sourcesFromDocs(docs) {
 
 async function ollamaChat(systemPrompt, userPrompt) {
   const startedAt = Date.now();
-  const res = await fetch(`${OLLAMA_URL}/api/chat`, {
+  const res = await fetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -103,7 +120,7 @@ async function ollamaChat(systemPrompt, userPrompt) {
       ],
       options: { temperature: 0.4, num_ctx: 4096, num_predict: 1200 },
     }),
-  });
+  }, AI_REQUEST_TIMEOUT_MS);
   if (!res.ok) {
     let detail = res.statusText;
     try {

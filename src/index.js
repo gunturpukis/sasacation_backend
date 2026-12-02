@@ -351,6 +351,7 @@ app.get('/', (_req, res) => {
       tasks:          'POST /api/tasks | GET /api/tasks/my | PUT /api/tasks/:id | PATCH /api/tasks/:id/done | DELETE /api/tasks/:id',
       weather:        'GET /api/weather?lat=&lng= (publik)',
       organizations:  'POST /api/organizations | GET /api/organizations | GET /api/organizations/:organizationId',
+      orgMembers:     'GET /members | GET/POST /members/invitations | DELETE /members/invitations/:id | POST /members/invitations/accept | PATCH/DELETE /members/:membershipId | POST /members/transfer-ownership',
       orgCrm:         'GET/POST /api/organizations/:id/customers | GET/PATCH /customers/:customerId | GET/POST /customers/:customerId/notes | GET/POST /leads | GET/PATCH /leads/:leadId',
       orgCatalog:     'GET/POST /api/organizations/:id/packages | GET/PATCH /packages/:packageId | POST /publish|/archive | media/inclusions/exclusions/itinerary',
       orgDepartures:  'GET/POST /api/organizations/:id/departures | GET/PATCH /departures/:departureId | GET /availability | POST /departures/:departureId/bookings | GET /bookings | POST /bookings/:bookingId/confirm|cancel',

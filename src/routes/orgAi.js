@@ -16,6 +16,7 @@ const {
   getStatus,
 } = require('../controllers/orgAiController');
 const { organizationAccess, requireOrganizationRole } = require('../middleware/organization');
+const { orgAiLimiter } = require('../middleware/rateLimiter');
 
 router.use(organizationAccess);
 
@@ -26,13 +27,13 @@ router.get('/ai/usage', canViewUsage, getUsage);
 router.get('/ai/status', canViewUsage, getStatus);
 
 router.get('/ai/knowledge', canManage, listKnowledge);
-router.post('/ai/knowledge', canManage, createKnowledge);
-router.post('/ai/knowledge/search', canManage, searchKnowledge);
-router.patch('/ai/knowledge/:knowledgeId', canManage, updateKnowledge);
+router.post('/ai/knowledge', canManage, orgAiLimiter, createKnowledge);
+router.post('/ai/knowledge/search', canManage, orgAiLimiter, searchKnowledge);
+router.patch('/ai/knowledge/:knowledgeId', canManage, orgAiLimiter, updateKnowledge);
 router.delete('/ai/knowledge/:knowledgeId', canManage, deleteKnowledge);
 
 router.get('/ai/jobs', canManage, listJobs);
-router.post('/ai/jobs', canManage, createJob);
+router.post('/ai/jobs', canManage, orgAiLimiter, createJob);
 router.get('/ai/jobs/:jobId', canManage, getJob);
 router.post('/ai/jobs/:jobId/cancel', canManage, cancelJob);
 router.post('/ai/jobs/:jobId/apply', canManage, applyJob);

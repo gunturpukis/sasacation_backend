@@ -39,8 +39,19 @@ const generalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+// Limiter untuk endpoint AI mahal di bawah /api/organizations/:id/ai
+// (create job, embedding knowledge, search). Dipisah dari generalLimiter
+// supaya bisa dituning tanpa mengganggu endpoint lain.
+const orgAiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Math.max(Number(process.env.ORG_AI_RATE_LIMIT_MAX || 120), 1),
+  message: { success: false, message: 'Terlalu banyak request AI untuk organisasi ini. Coba lagi sebentar.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
  
-module.exports = { loginLimiter, aiLimiter, generalLimiter };
+module.exports = { loginLimiter, aiLimiter, generalLimiter, orgAiLimiter };
 
 // Limiter ketat untuk operasi bernilai uang/poin (transfer, redeem) —
 // anti-fraud LOYALTY_DEFINITION.md §5: redeem/transfer dibatasi per-IP.

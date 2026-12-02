@@ -17,6 +17,7 @@ const MAX_TITLE = 200;
 const MAX_CONTENT = 20000;
 const MAX_NOTES = 2000;
 const MAX_MESSAGE = 4000;
+const MAX_PENDING_JOBS = Math.max(Number(process.env.AI_MAX_QUEUED_PER_ORG || 100), 1);
 
 const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
 
@@ -184,6 +185,18 @@ const createJob = async (req, res) => {
   if (check.error) return res.status(400).json({ success: false, message: check.error });
 
   try {
+    const pending = await pool.query(
+      `SELECT count(*)::int AS n FROM ai_jobs
+       WHERE organization_id = $1 AND status IN ('queued','running')`,
+      [req.organization.id]
+    );
+    if (pending.rows[0].n >= MAX_PENDING_JOBS) {
+      return res.status(429).json({
+        success: false,
+        message: `Terlalu banyak job AI pending (maks ${MAX_PENDING_JOBS}). Tunggu sampai sebagian selesai.`,
+      });
+    }
+
     const { rows } = await pool.query(
       `INSERT INTO ai_jobs (organization_id, created_by, job_type, status, input, provider, model)
        VALUES ($1,$2,$3,'queued',$4::jsonb,$5,$6)
