@@ -592,6 +592,63 @@ const getMyBooking = async (req, res) => {
   }
 };
 
+const getMyBookingTrip = async (req, res) => {
+  const { bookingId } = req.params;
+  if (!isUuid(bookingId)) {
+    return res
+      .status(404)
+      .json({ success: false, message: 'Booking tidak ditemukan' });
+  }
+  try {
+    const b = await pool.query(
+      `SELECT b.id, b.status, d.id AS departure_id,
+              d.departure_at, d.return_at,
+              p.title AS package_title, p.destination
+       FROM package_bookings b
+       JOIN departures d ON d.id = b.departure_id
+       JOIN travel_packages p ON p.id = d.package_id
+       WHERE b.id = $1 AND b.traveler_user_id = $2`,
+      [bookingId, req.user.id]
+    );
+    if (!b.rowCount) {
+      return res
+        .status(404)
+        .json({ success: false, message: 'Booking tidak ditemukan' });
+    }
+    const row = b.rows[0];
+
+    const tripRes = await pool.query(
+      `SELECT t.id, t.status, t.started_at, t.completed_at, t.cancelled_at,
+              t.created_at, t.updated_at
+       FROM trips t
+       JOIN package_bookings b ON b.organization_id = t.organization_id
+       WHERE b.id = $1 AND t.departure_id = $2
+       ORDER BY CASE WHEN t.status = 'cancelled' THEN 1 ELSE 0 END, t.created_at DESC
+       LIMIT 1`,
+      [bookingId, row.departure_id]
+    );
+
+    return res.json({
+      success: true,
+      data: {
+        booking_id: row.id,
+        booking_status: row.status,
+        departure: {
+          id: row.departure_id,
+          departure_at: row.departure_at,
+          return_at: row.return_at,
+          package_title: row.package_title,
+          destination: row.destination,
+        },
+        trip: tripRes.rowCount ? tripRes.rows[0] : null,
+      },
+    });
+  } catch (e) {
+    console.error('[traveler.getMyBookingTrip] gagal:', e.message);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
 const cancelMyBooking = async (req, res) => {
   const { bookingId } = req.params;
   if (!isUuid(bookingId)) {
@@ -706,6 +763,7 @@ module.exports = {
   createBooking,
   listMyBookings,
   getMyBooking,
+  getMyBookingTrip,
   cancelMyBooking,
   createMyPaymentIntent,
   listMyPayments,

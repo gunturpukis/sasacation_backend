@@ -498,3 +498,43 @@ test('webhook settlement mengonfirmasi booking traveler, kursi tetap', async () 
   );
   assert.equal(depRow.rows[0].seats_taken, 2);
 });
+
+test('trip info traveler: null sebelum ada trip, status setelah dibuat, ownership 404', async () => {
+  const { dep, booking } = await makeTravelerBooking(tokenA);
+
+  assert.equal(
+    (await api('GET', `/api/traveler/package-bookings/${booking.id}/trip`, null)).status,
+    401
+  );
+  assert.equal(
+    (await api('GET', `/api/traveler/package-bookings/${booking.id}/trip`, tokenB)).status,
+    404
+  );
+
+  const none = await api(
+    'GET',
+    `/api/traveler/package-bookings/${booking.id}/trip`,
+    tokenA
+  );
+  assert.equal(none.status, 200, JSON.stringify(none.json));
+  assert.equal(none.json.data.trip, null);
+  assert.equal(none.json.data.departure.id, dep.id);
+  assert.equal(none.json.data.departure.package_title, 'Paket Traveler 3H2M');
+
+  const trip = await api('POST', `/api/organizations/${orgId}/trips`, tokenOp, {
+    departure_id: dep.id,
+  });
+  assert.equal(trip.status, 201, JSON.stringify(trip.json));
+
+  const info = await api(
+    'GET',
+    `/api/traveler/package-bookings/${booking.id}/trip`,
+    tokenA
+  );
+  assert.equal(info.status, 200, JSON.stringify(info.json));
+  assert.equal(info.json.data.trip.id, trip.json.data.id);
+  assert.equal(info.json.data.trip.status, 'planning');
+  // Data internal operator tidak boleh bocor.
+  assert.equal(info.json.data.trip.notes, undefined);
+  assert.equal(info.json.data.trip.payout_status, undefined);
+});

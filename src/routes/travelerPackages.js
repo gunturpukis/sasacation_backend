@@ -14,6 +14,7 @@ const {
   createBooking,
   listMyBookings,
   getMyBooking,
+  getMyBookingTrip,
   cancelMyBooking,
   createMyPaymentIntent,
   listMyPayments,
@@ -35,6 +36,7 @@ router.post(
 );
 router.get('/package-bookings', authMiddleware, listMyBookings);
 router.get('/package-bookings/:bookingId', authMiddleware, getMyBooking);
+router.get('/package-bookings/:bookingId/trip', authMiddleware, getMyBookingTrip);
 router.post(
   '/package-bookings/:bookingId/cancel',
   authMiddleware,
