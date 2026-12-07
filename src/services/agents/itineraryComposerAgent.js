@@ -13,6 +13,7 @@ const OLLAMA_URL   = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL    || 'llama3.1:latest';
 
 async function ollamaChat(systemPrompt, userMessage) {
+  const numPredict = Math.max(1200, Math.min(2600, Number(process.env.AI_TRIP_NUM_PREDICT || 2200)));
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -23,7 +24,7 @@ async function ollamaChat(systemPrompt, userMessage) {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
-      options: { temperature: 0.7, num_ctx: 4096, num_predict: 1500 },
+      options: { temperature: 0.7, num_ctx: 4096, num_predict: numPredict },
     }),
   });
   if (!res.ok) throw new Error(`Ollama error (${res.status}): ${res.statusText}`);

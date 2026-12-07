@@ -85,11 +85,10 @@ describe('F.3 compare grounded', () => {
 
 describe('F.5 planner date/budget guard', () => {
   it('tolak tahun basi 2023 → hari ini', () => {
-    const t = new Date(); t.setHours(0, 0, 0, 0);
-    const today = t.toISOString().slice(0, 10);
-    // toleransi batas hari UTC vs lokal
+    const t = new Date();
+    const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
     const got = resolveStartDate('2023-05-01');
-    assert.ok([today, new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10), new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10)].includes(got), `dapat ${got}, harap ${today}`);
+    assert.equal(got, today);
   });
   it('tanggal valid dipertahankan + stamp per-hari', () => {
     const plan = { days: [{ dailyCost: 100 }, { dailyCost: 100 }], totalEstimatedCost: 999 };

@@ -79,6 +79,13 @@ async function runTripPlanningAgents({ duration, budget, interests, startDate, g
 }
 
 // ─── F.5: normalisasi & validasi tanggal/budget (deterministik) ────────────
+function localDateISO(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 // LLM lokal terbukti tidak bisa dipercaya untuk tanggal ("2023", tema
 // meleset — temuan audit). Jadi: startDate selalu diresolve ke tanggal
 // konkret di sini, dan field `date` per-hari di-stamp ulang setelah composer.
@@ -86,17 +93,20 @@ function resolveStartDate(startDate) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   if (typeof startDate === 'string' && startDate.trim()) {
-    const parsed = new Date(startDate.trim());
+    const m = startDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const parsed = m
+      ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+      : new Date(startDate.trim());
     if (!Number.isNaN(parsed.getTime())) {
       parsed.setHours(0, 0, 0, 0);
       // Tolak tanggal basi (>1 hari ke belakang): fallback ke hari ini.
       // Ini yang mencegah kasus "tanggal 2023" lolos ke user.
       if (parsed.getTime() >= today.getTime() - 24 * 3600 * 1000) {
-        return parsed.toISOString().slice(0, 10);
+        return localDateISO(parsed);
       }
     }
   }
-  return today.toISOString().slice(0, 10);
+  return localDateISO(today);
 }
 
 function stampPlanDates(plan, resolvedStart) {
