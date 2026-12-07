@@ -43,6 +43,54 @@ async function migrate() {
     `);
     console.log('✅ Index payout_status');
 
+    await client.query(`
+      ALTER TABLE package_payment_attempts
+      ADD COLUMN IF NOT EXISTS payout_paid_at TIMESTAMPTZ
+    `);
+    console.log('✅ Kolom payout_paid_at');
+
+    await client.query(`
+      ALTER TABLE package_payment_attempts
+      ADD COLUMN IF NOT EXISTS payout_reference TEXT
+    `);
+    console.log('✅ Kolom payout_reference');
+
+    await client.query(`
+      ALTER TABLE package_payment_attempts
+      ADD COLUMN IF NOT EXISTS payout_note TEXT
+    `);
+    console.log('✅ Kolom payout_note');
+
+    // Ledger append-only setiap aksi payout operator (paid/failed) untuk
+    // rekonsiliasi/traceability. State terkini tetap di package_payment_attempts.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS package_payouts (
+        id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        organization_id   UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        attempt_id        UUID NOT NULL REFERENCES package_payment_attempts(id) ON DELETE CASCADE,
+        booking_id        UUID NOT NULL REFERENCES package_bookings(id) ON DELETE CASCADE,
+        gross_amount      NUMERIC(14,2) NOT NULL DEFAULT 0,
+        commission_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+        net_amount        NUMERIC(14,2) NOT NULL DEFAULT 0,
+        status            TEXT NOT NULL CHECK (status IN ('paid','failed')),
+        reference         TEXT,
+        note              TEXT,
+        marked_by         UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    console.log('✅ Tabel package_payouts');
+
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pkg_payouts_org
+        ON package_payouts(organization_id, created_at)
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pkg_payouts_attempt
+        ON package_payouts(attempt_id)
+    `);
+    console.log('✅ Index package_payouts');
+
     await client.query('COMMIT');
     console.log('\n🎉 Migrasi Organization Payout selesai.');
   } catch (err) {

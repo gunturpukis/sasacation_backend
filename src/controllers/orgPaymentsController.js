@@ -85,8 +85,31 @@ function attemptView(a) {
     commission_amount: a.commission_amount,
     net_amount: a.net_amount,
     payout_status: a.payout_status,
+    payout_paid_at: a.payout_paid_at,
+    payout_reference: a.payout_reference,
+    payout_note: a.payout_note,
     created_at: a.created_at,
     updated_at: a.updated_at,
+  };
+}
+
+function refundView(r) {
+  return {
+    id: r.id,
+    booking_id: r.booking_id,
+    attempt_id: r.attempt_id,
+    provider_order_id: r.provider_order_id,
+    provider_refund_id: r.provider_refund_id,
+    amount: r.amount,
+    currency: r.currency,
+    is_partial: r.is_partial,
+    reason: r.reason,
+    status: r.status,
+    gateway_status: r.gateway_status,
+    requested_by: r.requested_by,
+    resolved_at: r.resolved_at,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
   };
 }
 
@@ -331,6 +354,296 @@ const listBookingPayments = (req, res) => {
   return listBookingPaymentsScoped(req, res, { bookingId, organizationId });
 };
 
+// ─── Refund (operator-requested, webhook-reconciled) ───────────────────────
+
+async function requestBookingRefundScoped(req, res, { bookingId, organizationId }) {
+  if (!isUuid(bookingId)) {
+    return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const bRes = await client.query(
+      `SELECT * FROM package_bookings WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+      [bookingId, organizationId]
+    );
+    if (!bRes.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+    }
+    const booking = bRes.rows[0];
+    if (booking.currency !== 'IDR') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Refund paket saat ini hanya mendukung IDR' });
+    }
+
+    const aRes = await client.query(
+      `SELECT * FROM package_payment_attempts
+       WHERE booking_id = $1 AND organization_id = $2
+         AND status IN ('settlement','capture','partial_refund')
+       ORDER BY created_at DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [booking.id, organizationId]
+    );
+    if (!aRes.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'Booking belum memiliki pembayaran lunas untuk direfund' });
+    }
+    const attempt = aRes.rows[0];
+
+    const refunded = await client.query(
+      `SELECT COALESCE(SUM(amount), 0)::numeric AS total
+       FROM package_refunds
+       WHERE attempt_id = $1 AND status IN ('succeeded')`,
+      [attempt.id]
+    );
+    const alreadyRefunded = Number(refunded.rows[0].total) || 0;
+
+    const active = await client.query(
+      `SELECT 1 FROM package_refunds
+       WHERE attempt_id = $1 AND status IN ('requested','processing')
+       LIMIT 1`,
+      [attempt.id]
+    );
+    if (active.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'Refund untuk transaksi ini sedang diproses' });
+    }
+
+    const remaining = Math.max(Number(attempt.amount) - alreadyRefunded, 0);
+    let amount = req.body && req.body.amount != null ? Math.round(Number(req.body.amount)) : Math.round(remaining);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Nominal refund tidak valid' });
+    }
+    if (amount > remaining) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: `Nominal refund melebihi sisa yang bisa direfund (${remaining})` });
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : null;
+
+    let gateway = null;
+    try {
+      gateway = await packagePaymentService.refundTransaction(attempt.provider_order_id, amount, reason);
+    } catch (e) {
+      await client.query('ROLLBACK');
+      if (e.code === 'MIDTRANS_NOT_CONFIGURED') {
+        return res.status(503).json({ success: false, message: 'Payment gateway belum dikonfigurasi' });
+      }
+      console.error('[requestBookingRefund] gateway gagal:', e.message);
+      return res.status(502).json({ success: false, message: 'Gagal mengirim permintaan refund ke gateway' });
+    }
+
+    const ins = await client.query(
+      `INSERT INTO package_refunds
+         (organization_id, booking_id, attempt_id, provider, provider_order_id,
+          provider_refund_id, amount, currency, is_partial, reason, status, raw_response)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'IDR',$8,$9,'processing',$10::jsonb)
+       RETURNING *`,
+      [
+        organizationId,
+        booking.id,
+        attempt.id,
+        PROVIDER,
+        attempt.provider_order_id,
+        gateway?.refund_id || null,
+        amount,
+        amount < Number(attempt.amount),
+        reason,
+        JSON.stringify(gateway || {}),
+      ]
+    );
+
+    await client.query('COMMIT');
+    await recordAudit({
+      organizationId,
+      actorUserId: req.user.id,
+      action: 'payments.refund.requested',
+      resourceType: 'payment_refund',
+      resourceId: ins.rows[0].id,
+      metadata: {
+        booking_id: booking.id,
+        attempt_id: attempt.id,
+        amount,
+        provider_order_id: attempt.provider_order_id,
+      },
+      req,
+    });
+    return res.status(201).json({ success: true, data: refundView(ins.rows[0]) });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[requestBookingRefund] gagal:', e.message);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    client.release();
+  }
+}
+
+const requestBookingRefund = (req, res) => {
+  const { organizationId, bookingId } = req.params;
+  return requestBookingRefundScoped(req, res, { bookingId, organizationId });
+};
+
+async function listBookingRefundsScoped(req, res, { bookingId, organizationId }) {
+  if (!isUuid(bookingId)) {
+    return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+  }
+  try {
+    const b = await pool.query(
+      `SELECT id FROM package_bookings WHERE id = $1 AND organization_id = $2`,
+      [bookingId, organizationId]
+    );
+    if (!b.rowCount) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan' });
+    }
+    const r = await pool.query(
+      `SELECT * FROM package_refunds
+       WHERE booking_id = $1 AND organization_id = $2
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [bookingId, organizationId]
+    );
+    return res.json({ success: true, data: { refunds: r.rows.map(refundView) } });
+  } catch (e) {
+    console.error('[listBookingRefunds] gagal:', e.message);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+}
+
+const listBookingRefunds = (req, res) => {
+  const { organizationId, bookingId } = req.params;
+  return listBookingRefundsScoped(req, res, { bookingId, organizationId });
+};
+
+// ─── Payout finalization (operator) ────────────────────────────────────────
+
+async function listOrgPayoutsScoped(req, res, { organizationId }) {
+  try {
+    const r = await pool.query(
+      `SELECT a.*, b.booking_code
+       FROM package_payment_attempts a
+       JOIN package_bookings b ON b.id = a.booking_id
+       WHERE a.organization_id = $1
+         AND a.payout_status IN ('pending','paid','failed')
+       ORDER BY a.updated_at DESC
+       LIMIT 100`,
+      [organizationId]
+    );
+    const rows = r.rows.map((a) => ({ ...attemptView(a), booking_code: a.booking_code }));
+    const summary = rows.reduce(
+      (acc, a) => {
+        const net = Number(a.net_amount) || 0;
+        if (a.payout_status === 'pending') acc.pending_net += net;
+        else if (a.payout_status === 'paid') acc.paid_net += net;
+        else if (a.payout_status === 'failed') acc.failed_net += net;
+        acc.count[a.payout_status] = (acc.count[a.payout_status] || 0) + 1;
+        return acc;
+      },
+      { pending_net: 0, paid_net: 0, failed_net: 0, count: {} }
+    );
+    return res.json({ success: true, data: { payouts: rows, summary } });
+  } catch (e) {
+    console.error('[listOrgPayouts] gagal:', e.message);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+}
+
+const listOrgPayouts = (req, res) => {
+  const { organizationId } = req.params;
+  return listOrgPayoutsScoped(req, res, { organizationId });
+};
+
+async function settleOrgPayoutScoped(req, res, { organizationId, attemptId }) {
+  if (!isUuid(attemptId)) {
+    return res.status(404).json({ success: false, message: 'Payout tidak ditemukan' });
+  }
+  const status = req.body?.status;
+  if (status !== 'paid' && status !== 'failed') {
+    return res.status(400).json({ success: false, message: "status harus 'paid' atau 'failed'" });
+  }
+  const reference = typeof req.body?.reference === 'string' ? req.body.reference.slice(0, 200) : null;
+  const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 500) : null;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const aRes = await client.query(
+      `SELECT * FROM package_payment_attempts
+       WHERE id = $1 AND organization_id = $2
+       FOR UPDATE`,
+      [attemptId, organizationId]
+    );
+    if (!aRes.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Payout tidak ditemukan' });
+    }
+    const attempt = aRes.rows[0];
+    if (attempt.payout_status !== 'pending') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: `Payout berstatus '${attempt.payout_status}' tidak bisa diproses` });
+    }
+    if (!SUCCESS_STATUSES.includes(attempt.status)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'Transaksi belum lunas; payout tidak bisa diproses' });
+    }
+
+    const upd = await client.query(
+      `UPDATE package_payment_attempts
+       SET payout_status = $1,
+           payout_paid_at = CASE WHEN $1 = 'paid' THEN NOW() ELSE payout_paid_at END,
+           payout_reference = COALESCE($2, payout_reference),
+           payout_note = COALESCE($3, payout_note),
+           updated_at = NOW()
+       WHERE id = $4
+       RETURNING *`,
+      [status, reference, note, attempt.id]
+    );
+
+    await client.query(
+      `INSERT INTO package_payouts
+         (organization_id, attempt_id, booking_id, gross_amount, commission_amount,
+          net_amount, status, reference, note, marked_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [
+        organizationId,
+        attempt.id,
+        attempt.booking_id,
+        attempt.amount,
+        attempt.commission_amount || 0,
+        attempt.net_amount || 0,
+        status,
+        reference,
+        note,
+        req.user.id,
+      ]
+    );
+
+    await client.query('COMMIT');
+    await recordAudit({
+      organizationId,
+      actorUserId: req.user.id,
+      action: `payments.payout.${status}`,
+      resourceType: 'payment_attempt',
+      resourceId: attempt.id,
+      metadata: { booking_id: attempt.booking_id, net_amount: attempt.net_amount, reference },
+      req,
+    });
+    return res.json({ success: true, data: attemptView(upd.rows[0]) });
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[settleOrgPayout] gagal:', e.message);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    client.release();
+  }
+}
+
+const settleOrgPayout = (req, res) => {
+  const { organizationId, attemptId } = req.params;
+  return settleOrgPayoutScoped(req, res, { organizationId, attemptId });
+};
+
 // ─── Midtrans webhook (publik, signature-verified) ─────────────────────────
 
 const handlePackageMidtransWebhook = async (req, res) => {
@@ -417,11 +730,14 @@ const handlePackageMidtransWebhook = async (req, res) => {
     }
     const booking = bookingRes.rows[0];
 
-    // Jangan regresi attempt yang sudah sukses hanya karena event telat/duplikat.
+    // Jangan regresi attempt yang sudah sukses/refund hanya karena event telat/duplikat.
     const incomingRegressesSuccess =
       SUCCESS_STATUSES.includes(attempt.status) &&
       (mapped === 'pending' || FAILURE_STATUSES.includes(mapped));
-    const nextAttemptStatus = incomingRegressesSuccess ? attempt.status : mapped;
+    const incomingRegressesRefund =
+      REFUND_STATUSES.includes(attempt.status) && !REFUND_STATUSES.includes(mapped);
+    const nextAttemptStatus =
+      incomingRegressesSuccess || incomingRegressesRefund ? attempt.status : mapped;
 
     await client.query(
       `UPDATE package_payment_attempts
@@ -501,6 +817,28 @@ const handlePackageMidtransWebhook = async (req, res) => {
 
     if (REFUND_STATUSES.includes(mapped)) {
       notificationEvent = 'payment_refunded';
+      // Rekonsiliasi ledger refund: permintaan operator -> hasil gateway.
+      const refundId = body.refund_key || body.refund_id || null;
+      await client.query(
+        `UPDATE package_refunds
+         SET status = 'succeeded',
+             gateway_status = $1,
+             provider_refund_id = COALESCE(provider_refund_id, $2),
+             resolved_at = NOW(),
+             raw_response = $3::jsonb,
+             updated_at = NOW()
+         WHERE provider_order_id = $4 AND status IN ('requested','processing')`,
+        [mapped, refundId, JSON.stringify(body), orderId]
+      );
+      // Refund penuh membatalkan kewajiban payout yang belum dibayarkan.
+      if (mapped === 'refund') {
+        await client.query(
+          `UPDATE package_payment_attempts
+           SET payout_status = 'failed', updated_at = NOW()
+           WHERE id = $1 AND payout_status = 'pending'`,
+          [attempt.id]
+        );
+      }
     }
 
     await client.query('COMMIT');
@@ -528,5 +866,13 @@ module.exports = {
   listBookingPayments,
   createPaymentIntentScoped,
   listBookingPaymentsScoped,
+  requestBookingRefund,
+  listBookingRefunds,
+  requestBookingRefundScoped,
+  listBookingRefundsScoped,
+  listOrgPayouts,
+  settleOrgPayout,
+  listOrgPayoutsScoped,
+  settleOrgPayoutScoped,
   handlePackageMidtransWebhook,
 };

@@ -108,6 +108,22 @@ async function makeIntent(bookingId, tok = tokenA) {
   return api('POST', `/api/organizations/${orgA}/bookings/${bookingId}/payment-intents`, tok);
 }
 
+async function requestRefund(bookingId, body, tok = tokenA) {
+  return api('POST', `/api/organizations/${orgA}/bookings/${bookingId}/refunds`, tok, body);
+}
+
+async function listRefunds(bookingId, tok = tokenA) {
+  return api('GET', `/api/organizations/${orgA}/bookings/${bookingId}/refunds`, tok);
+}
+
+async function listPayouts(tok = tokenA) {
+  return api('GET', `/api/organizations/${orgA}/payouts`, tok);
+}
+
+async function settlePayout(attemptId, body, tok = tokenA) {
+  return api('POST', `/api/organizations/${orgA}/payouts/${attemptId}/settle`, tok, body);
+}
+
 function sign(orderId, statusCode, grossAmount) {
   return crypto.createHash('sha512').update(`${orderId}${statusCode}${grossAmount}${SERVER_KEY}`).digest('hex');
 }
@@ -153,6 +169,7 @@ before(async () => {
       MIDTRANS_MOCK: 'true',
       MIDTRANS_SERVER_KEY: SERVER_KEY,
       MIDTRANS_CLIENT_KEY: 'test_client_key',
+      GENERAL_RATE_LIMIT_MAX: '100000',
     },
     stdio: 'ignore',
   });
@@ -458,4 +475,128 @@ test('list payments mengembalikan attempt & event', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.json.data.attempts.length, 1);
   assert.ok(r.json.data.events.some((e) => e.transaction_status === 'pending'));
+});
+
+test('refund: traceable request -> gateway -> ledger, payout dibatalkan', async () => {
+  const { booking, attempt } = await setupIntent();
+  const gross = String(attempt.amount);
+  await sendWebhook({ orderId: attempt.provider_order_id, grossAmount: gross, transactionStatus: 'settlement' });
+
+  const req = await requestRefund(booking.id, { reason: 'Batal karena sakit' });
+  assert.equal(req.status, 201, JSON.stringify(req.json));
+  const refund = req.json.data;
+  assert.equal(refund.status, 'processing');
+  assert.equal(refund.is_partial, false);
+  assert.equal(Number(refund.amount), Number(attempt.amount));
+  assert.ok(refund.provider_refund_id, 'refund id gateway tercatat');
+
+  const list1 = await listRefunds(booking.id);
+  assert.equal(list1.status, 200);
+  assert.equal(list1.json.data.refunds.length, 1);
+  assert.equal(list1.json.data.refunds[0].status, 'processing');
+
+  const wh = await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: gross,
+    transactionStatus: 'refund',
+  });
+  assert.equal(wh.status, 200, JSON.stringify(wh.json));
+
+  const list2 = await listRefunds(booking.id);
+  assert.equal(list2.json.data.refunds[0].status, 'succeeded');
+  assert.equal(list2.json.data.refunds[0].gateway_status, 'refund');
+  assert.ok(list2.json.data.refunds[0].resolved_at);
+
+  const pay = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(pay.json.data.attempts[0].status, 'refund');
+  assert.equal(pay.json.data.attempts[0].payout_status, 'failed');
+
+  // Refund penuh sudah selesai -> tidak bisa mengajukan lagi.
+  const again = await requestRefund(booking.id, {});
+  assert.equal(again.status, 409);
+});
+
+test('refund parsial: status partial_refund, payout tetap pending', async () => {
+  const { booking, attempt } = await setupIntent();
+  const gross = String(attempt.amount);
+  await sendWebhook({ orderId: attempt.provider_order_id, grossAmount: gross, transactionStatus: 'settlement' });
+
+  const req = await requestRefund(booking.id, { amount: 1000000, reason: 'Potong biaya admin' });
+  assert.equal(req.status, 201, JSON.stringify(req.json));
+  assert.equal(req.json.data.is_partial, true);
+
+  const wh = await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: gross,
+    transactionStatus: 'partial_refund',
+  });
+  assert.equal(wh.status, 200, JSON.stringify(wh.json));
+
+  const list = await listRefunds(booking.id);
+  assert.equal(list.json.data.refunds[0].status, 'succeeded');
+
+  const pay = await api('GET', `/api/organizations/${orgA}/bookings/${booking.id}/payments`, tokenA);
+  assert.equal(pay.json.data.attempts[0].status, 'partial_refund');
+  assert.equal(pay.json.data.attempts[0].payout_status, 'pending');
+});
+
+test('refund: butuh membership organisasi', async () => {
+  const { booking } = await setupIntent();
+  assert.equal((await requestRefund(booking.id, {}, null)).status, 401);
+  assert.equal((await requestRefund(booking.id, {}, tokenC)).status, 404);
+});
+
+test('payout: list pending, tandai paid, ledger tercatat, tidak bisa dobel', async () => {
+  const { booking, attempt } = await setupIntent();
+  await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'settlement',
+  });
+
+  const list = await listPayouts();
+  assert.equal(list.status, 200);
+  const found = list.json.data.payouts.find((p) => p.id === attempt.id);
+  assert.ok(found);
+  assert.equal(found.payout_status, 'pending');
+  assert.ok(Number(found.commission_amount) > 0);
+  assert.equal(Number(found.net_amount), Number(found.amount) - Number(found.commission_amount));
+
+  const paid = await settlePayout(attempt.id, { status: 'paid', reference: 'TRF-2026-0001' });
+  assert.equal(paid.status, 200, JSON.stringify(paid.json));
+  assert.equal(paid.json.data.payout_status, 'paid');
+  assert.equal(paid.json.data.payout_reference, 'TRF-2026-0001');
+  assert.ok(paid.json.data.payout_paid_at);
+
+  const ledger = await pool.query(`SELECT status, net_amount, reference FROM package_payouts WHERE attempt_id = $1`, [attempt.id]);
+  assert.equal(ledger.rowCount, 1);
+  assert.equal(ledger.rows[0].status, 'paid');
+  assert.equal(ledger.rows[0].reference, 'TRF-2026-0001');
+
+  const again = await settlePayout(attempt.id, { status: 'paid' });
+  assert.equal(again.status, 409);
+});
+
+test('payout: tandai failed, dan transaksi refunded tidak bisa dipayout', async () => {
+  const { booking, attempt } = await setupIntent();
+  await sendWebhook({
+    orderId: attempt.provider_order_id,
+    grossAmount: String(attempt.amount),
+    transactionStatus: 'settlement',
+  });
+
+  const failed = await settlePayout(attempt.id, { status: 'failed', note: 'Rekening operator invalid' });
+  assert.equal(failed.status, 200, JSON.stringify(failed.json));
+  assert.equal(failed.json.data.payout_status, 'failed');
+  assert.equal(failed.json.data.payout_note, 'Rekening operator invalid');
+
+  // Booking lain yang direfund penuh: payout_status menjadi failed & tidak bisa diproses.
+  const { booking: b2, attempt: a2 } = await setupIntent();
+  const gross2 = String(a2.amount);
+  await sendWebhook({ orderId: a2.provider_order_id, grossAmount: gross2, transactionStatus: 'settlement' });
+  await requestRefund(b2.id, {});
+  await sendWebhook({ orderId: a2.provider_order_id, grossAmount: gross2, transactionStatus: 'refund' });
+
+  const rejected = await settlePayout(a2.id, { status: 'paid' });
+  assert.equal(rejected.status, 409);
 });

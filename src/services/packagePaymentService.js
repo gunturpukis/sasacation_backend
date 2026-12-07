@@ -61,11 +61,28 @@ function verifySignature(payload) {
   return midtransService.verifySignature(payload);
 }
 
+/**
+ * Ajukan refund ke gateway. Mode mock tidak menyentuh jaringan dan
+ * mengembalikan respons yang deterministik untuk test. Status final refund
+ * tetap ditentukan oleh webhook Midtrans (sumber kebenaran).
+ */
+async function refundTransaction(orderId, amountIdr, reason) {
+  if (isMock()) {
+    return {
+      refund_id: `mock-refund-${crypto.randomBytes(6).toString('hex')}`,
+      status: 'processing',
+    };
+  }
+  if (!isConfigured()) throw notConfiguredError();
+  return midtransService.refundTransaction(orderId, amountIdr, reason);
+}
+
 module.exports = {
   isMock,
   isConfigured,
   createSnapTransaction,
   verifySignature,
+  refundTransaction,
   commissionRatePct,
   computeCommission,
 };

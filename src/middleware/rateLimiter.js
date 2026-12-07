@@ -35,7 +35,7 @@ const aiLimiter = rateLimit({
 // pemakaian normal.
 const generalLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 100,
+  max: Math.max(Number(process.env.GENERAL_RATE_LIMIT_MAX || 100), 1),
   standardHeaders: true,
   legacyHeaders: false,
 });
